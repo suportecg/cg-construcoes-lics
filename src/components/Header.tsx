@@ -14,25 +14,39 @@ export default function Header() {
   const [profile, setProfile] = useState<any>(null);
 
   useEffect(() => {
+    let isMounted = true;
+
     const fetchUser = async () => {
       const { data: { user } } = await supabase.auth.getUser();
+      if (!isMounted) return;
+
       if (user) {
-        const { data, error } = await supabase.from("profiles").select("full_name, role").eq("id", user.id).single();
-        if (data) {
-          setProfile(data);
-        } else {
-          // Fallback se não existir na tabela profiles ainda (ex: novo banco de testes)
-          setProfile({
-            full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Usuário',
-            role: user.user_metadata?.role || 'ADMIN'
-          });
-        }
+        const { data } = await supabase.from("profiles").select("full_name, role").eq("id", user.id).single();
+        if (!isMounted) return;
+
+        const fullName = data?.full_name || user.user_metadata?.full_name || user.email?.split('@')[0] || 'Usuário';
+        const role = data?.role || user.user_metadata?.role || 'ADMIN';
+
+        setProfile({
+          full_name: fullName,
+          role: role
+        });
       } else {
         setProfile({ full_name: 'Deslogado', role: '' });
       }
     };
+
     fetchUser();
-  }, [supabase.auth, supabase]);
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(() => {
+      fetchUser();
+    });
+
+    return () => {
+      isMounted = false;
+      subscription.unsubscribe();
+    };
+  }, [pathname, supabase]);
 
   const handleLogout = async () => {
     await supabase.auth.signOut();
