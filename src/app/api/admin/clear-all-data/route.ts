@@ -12,7 +12,12 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: 'Apenas SUPER_ADMIN pode limpar a base de dados.' }, { status: 403 });
     }
 
-    // Deletar na ordem para respeitar chaves estrangeiras caso CASCADE não esteja ligado
+    // IMPORTANTE: Limpeza seletiva da base de dados operacionais
+    // Tabelas preservadas intencionalmente para evitar perda de configuração:
+    // 1. 'software_products': Preserva o catálogo de softwares e o produto padrão 'Microsoft 365'
+    // 2. 'profiles': Preserva as credenciais, perfis e permissões dos administradores
+    //
+    // Deletar na ordem para respeitar chaves estrangeiras (assignments -> employees -> subscriptions)
     const res1 = await supabase.from('assignments').delete().neq('id', '00000000-0000-0000-0000-000000000000');
     if (res1.error) throw res1.error;
     
@@ -22,9 +27,10 @@ export async function DELETE(req: Request) {
     const res3 = await supabase.from('subscriptions').delete().neq('id', '00000000-0000-0000-0000-000000000000');
     if (res3.error) throw res3.error;
 
-    return NextResponse.json({ success: true, message: 'Base de dados limpa com sucesso.' });
-  } catch (error: any) {
+    return NextResponse.json({ success: true, message: 'Base de dados limpa com sucesso. Catálogo e perfis administrativos foram preservados.' });
+  } catch (error: unknown) {
     console.error('Clear DB error:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    const message = error instanceof Error ? error.message : "Erro interno";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

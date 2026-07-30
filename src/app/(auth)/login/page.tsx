@@ -25,7 +25,7 @@ export default function LoginPage() {
     if (typeof window !== "undefined" && window.location.hash) {
       const hash = window.location.hash;
       if (hash.includes("type=invite") || hash.includes("type=recovery")) {
-        setStep('SET_PASSWORD');
+        setTimeout(() => setStep('SET_PASSWORD'), 0);
       }
     }
 

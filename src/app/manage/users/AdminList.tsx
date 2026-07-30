@@ -14,24 +14,65 @@ import {
   Lock, 
   RefreshCw, 
   X,
-  AlertTriangle
+  AlertTriangle,
+  Shield,
+  Power,
+  PowerOff
 } from "lucide-react";
-import { deleteUserAction, changeUserPasswordAction, changeRoleAction } from "./actions";
+import { 
+  deleteUserAction, 
+  changeUserPasswordAction, 
+  changeRoleAction,
+  saveUserPermissionsAction,
+  toggleUserActiveStatusAction
+} from "./actions";
+import { PermissionModal, PermissionItem } from "@/components/admin/PermissionModal";
+import { SoftwareProduct } from "@/types/licensing";
 
 interface Profile {
   id: string;
   full_name: string;
+  email?: string;
   role: string;
   created_at: string;
+  is_active?: boolean;
 }
 
 interface AdminListProps {
   profiles: Profile[];
   currentUserId: string;
   isSuperAdmin: boolean;
+  products?: SoftwareProduct[];
+  allPermissions?: { profile_id: string; permission_key: string; software_product_id: string | null }[];
 }
 
-export function AdminList({ profiles, currentUserId, isSuperAdmin }: AdminListProps) {
+export function AdminList({
+  profiles,
+  currentUserId,
+  isSuperAdmin,
+  products = [],
+  allPermissions = []
+}: AdminListProps) {
+  // Estado para Modal de Permissões Granulares
+  const [selectedPermissionUser, setSelectedPermissionUser] = useState<Profile | null>(null);
+  const [statusLoadingId, setStatusLoadingId] = useState<string | null>(null);
+
+  const handleToggleActive = async (profile: Profile) => {
+    const currentStatus = profile.is_active !== false;
+    setStatusLoadingId(profile.id);
+    const res = await toggleUserActiveStatusAction(profile.id, !currentStatus);
+    if (res.error) {
+      alert(res.error);
+    }
+    setStatusLoadingId(null);
+  };
+
+  const handleSavePermissions = async (profileId: string, perms: PermissionItem[]) => {
+    const res = await saveUserPermissionsAction(profileId, perms);
+    if (res.error) {
+      throw new Error(res.error);
+    }
+  };
   // Estado para Modal de Alterar Senha
   const [selectedPasswordUser, setSelectedPasswordUser] = useState<Profile | null>(null);
   const [newPassword, setNewPassword] = useState("");
@@ -188,8 +229,48 @@ export function AdminList({ profiles, currentUserId, isSuperAdmin }: AdminListPr
                 {p.role}
               </span>
 
+              <span
+                className={`text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-md border ${
+                  p.is_active !== false
+                    ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                    : "bg-red-500/10 text-red-400 border-red-500/30"
+                }`}
+              >
+                {p.is_active !== false ? "Ativo" : "Desativado"}
+              </span>
+
               {isSuperAdmin && p.id !== currentUserId && (
                 <div className="flex items-center gap-1 border-l border-card-border pl-3 ml-1">
+                  {/* Botão de Permissões Granulares */}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPermissionUser(p)}
+                    className="p-2 rounded-lg border border-transparent hover:bg-purple-500/20 hover:text-purple-400 hover:border-purple-500/30 text-gray-400 transition-all"
+                    title="Permissões por Software"
+                  >
+                    <Shield className="h-4 w-4" />
+                  </button>
+
+                  {/* Botão de Ativar / Desativar */}
+                  <button
+                    type="button"
+                    disabled={statusLoadingId === p.id}
+                    onClick={() => handleToggleActive(p)}
+                    className={`p-2 rounded-lg border border-transparent transition-all disabled:opacity-50 ${
+                      p.is_active !== false
+                        ? "hover:bg-red-500/20 hover:text-red-400 hover:border-red-500/30 text-gray-400"
+                        : "hover:bg-emerald-500/20 hover:text-emerald-400 hover:border-emerald-500/30 text-gray-400"
+                    }`}
+                    title={p.is_active !== false ? "Desativar Administrador" : "Ativar Administrador"}
+                  >
+                    {statusLoadingId === p.id ? (
+                      <span className="h-4 w-4 border-2 border-white/30 border-t-white rounded-full animate-spin inline-block" />
+                    ) : p.is_active !== false ? (
+                      <PowerOff className="h-4 w-4 text-red-400" />
+                    ) : (
+                      <Power className="h-4 w-4 text-emerald-400" />
+                    )}
+                  </button>
                   {/* Botão de Promover/Rebaixar */}
                   <button
                     type="button"
@@ -477,6 +558,18 @@ export function AdminList({ profiles, currentUserId, isSuperAdmin }: AdminListPr
             </div>
           </div>
         </div>
+      )}
+
+      {/* MODAL DE PERMISSÕES GRANULARES */}
+      {selectedPermissionUser && (
+        <PermissionModal
+          isOpen={!!selectedPermissionUser}
+          onClose={() => setSelectedPermissionUser(null)}
+          userProfile={selectedPermissionUser}
+          products={products}
+          initialPermissions={allPermissions.filter(perm => perm.profile_id === selectedPermissionUser.id)}
+          onSave={handleSavePermissions}
+        />
       )}
     </div>
   );

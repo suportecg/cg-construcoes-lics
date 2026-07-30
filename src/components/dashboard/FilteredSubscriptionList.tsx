@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import { createClient } from "@/utils/supabase/client";
 import { CustomSelect } from "@/components/ui/CustomSelect";
 import { 
@@ -27,20 +27,20 @@ import {
   UserX
 } from "lucide-react";
 
-const getExpirationStatus = (expDate: Date | null | undefined) => {
+const getExpirationStatus = (expDate: Date | null | undefined, renewalType?: string) => {
+  if (renewalType === 'AUTOMATIC_CARD' || (expDate && !isNaN(expDate.getTime()) && expDate.toISOString().startsWith('2099'))) {
+    return { 
+      color: "text-purple-400", bg: "bg-purple-500/20", border: "border-purple-500/30", 
+      label: "Cartão (Auto)", glow: "border-purple-500/20 shadow-[0_0_20px_-5px_rgba(168,85,247,0.15)]",
+      isAuto: true
+    };
+  }
+
   if (!expDate || isNaN(expDate.getTime())) {
     return { 
       color: "text-red-500", bg: "bg-red-500/20", border: "border-red-500/30", 
       label: "Vencida", glow: "border-red-500/40 shadow-[0_0_20px_-5px_rgba(239,68,68,0.2)]",
       isAuto: false
-    };
-  }
-
-  if (expDate.toISOString().startsWith('2099-12-31')) {
-    return { 
-      color: "text-purple-400", bg: "bg-purple-500/20", border: "border-purple-500/30", 
-      label: "Cartão (Auto)", glow: "border-purple-500/20 shadow-[0_0_20px_-5px_rgba(168,85,247,0.15)]",
-      isAuto: true
     };
   }
 
@@ -85,8 +85,10 @@ const getExpirationStatus = (expDate: Date | null | undefined) => {
   };
 };
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = [], initialFilter }: { subs: any[], assigns: any[], unassignedEmployees?: any[], initialFilter?: string }) {
   const router = useRouter();
+  const pathname = usePathname();
   const [supabase] = useState(() => createClient());
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<string>(initialFilter || "all");
@@ -200,9 +202,10 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
       setAssignModal({ isOpen: false });
       setSelectedAssignSubId("");
       router.refresh();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      alert(`Erro ao atribuir licença: ${err?.message || "Erro inesperado"}`);
+      const msg = err instanceof Error ? err.message : "Erro inesperado";
+      alert(`Erro ao atribuir licença: ${msg}`);
     } finally {
       setIsAssignSubmitting(false);
     }
@@ -224,7 +227,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
   const selectedAssignSub = subs.find(s => s.id === selectedAssignSubId);
 
   useEffect(() => {
-    setActiveFilter(initialFilter || "all");
+    setTimeout(() => setActiveFilter(initialFilter || "all"), 0);
   }, [initialFilter]);
 
   // Quick Assign Modal State
@@ -325,9 +328,10 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
 
       setQuickAssign({ ...quickAssign, isOpen: false });
       router.refresh();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      alert(`Erro ao retirar usuário do slot: ${err?.message || "Erro inesperado"}`);
+      const msg = err instanceof Error ? err.message : "Erro inesperado";
+      alert(`Erro ao retirar usuário do slot: ${msg}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -344,9 +348,10 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
 
       setQuickAssign({ ...quickAssign, isOpen: false });
       router.refresh();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      alert(`Erro ao limpar slot: ${err?.message || "Erro inesperado"}`);
+      const msg = err instanceof Error ? err.message : "Erro inesperado";
+      alert(`Erro ao limpar slot: ${msg}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -382,7 +387,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
 
   const countAuto = subs.filter(sub => sub.expiration_date?.startsWith('2099')).length;
 
-  let filteredSubs = subs.filter(sub => {
+  const filteredSubs = subs.filter(sub => {
     // 1. Filtragem por activeFilter / chips
     if (activeFilter === "vencimento") {
       if (!sub.expiration_date || sub.expiration_date.startsWith('2099')) return false;
@@ -499,7 +504,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
             value={activeFilter}
             onChange={e => {
               setActiveFilter(e.target.value);
-              router.push(e.target.value === "all" ? "/" : `/?filter=${e.target.value}`, { scroll: false });
+              router.push(e.target.value === "all" ? pathname : `${pathname}?filter=${e.target.value}`, { scroll: false });
             }}
             className="w-full bg-black/20 border border-card-border rounded-xl px-4 py-2 text-sm text-white focus:outline-none focus:border-brand-primary transition-colors appearance-none"
           >
@@ -522,7 +527,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           type="button"
           onClick={() => {
             setActiveFilter("all");
-            router.push("/", { scroll: false });
+            router.push(pathname, { scroll: false });
           }}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
             activeFilter === "all"
@@ -539,7 +544,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
             type="button"
             onClick={() => {
               setActiveFilter("vencidas");
-              router.push("/?filter=vencidas", { scroll: false });
+              router.push(`${pathname}?filter=vencidas`, { scroll: false });
             }}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
               activeFilter === "vencidas"
@@ -559,7 +564,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           type="button"
           onClick={() => {
             setActiveFilter("vencimento");
-            router.push("/?filter=vencimento", { scroll: false });
+            router.push(`${pathname}?filter=vencimento`, { scroll: false });
           }}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
             activeFilter === "vencimento"
@@ -579,7 +584,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
             type="button"
             onClick={() => {
               setActiveFilter("sem_licenca");
-              router.push("/?filter=sem_licenca", { scroll: false });
+              router.push(`${pathname}?filter=sem_licenca`, { scroll: false });
             }}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
               activeFilter === "sem_licenca"
@@ -599,7 +604,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           type="button"
           onClick={() => {
             setActiveFilter("livres");
-            router.push("/?filter=livres", { scroll: false });
+            router.push(`${pathname}?filter=livres`, { scroll: false });
           }}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
             activeFilter === "livres"
@@ -616,7 +621,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           type="button"
           onClick={() => {
             setActiveFilter("em_dia");
-            router.push("/?filter=em_dia", { scroll: false });
+            router.push(`${pathname}?filter=em_dia`, { scroll: false });
           }}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
             activeFilter === "em_dia"
@@ -633,7 +638,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           type="button"
           onClick={() => {
             setActiveFilter("auto");
-            router.push("/?filter=auto", { scroll: false });
+            router.push(`${pathname}?filter=auto`, { scroll: false });
           }}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
             activeFilter === "auto"
@@ -666,7 +671,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
             type="button"
             onClick={() => {
               setActiveFilter("all");
-              router.push("/", { scroll: false });
+              router.push(pathname, { scroll: false });
             }}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors shrink-0"
           >
@@ -792,7 +797,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           {filteredSubs.map((sub) => {
             const subAssigns = assigns.filter(a => a.subscription_id === sub.id);
             const expDate = new Date(sub.expiration_date);
-            const status = getExpirationStatus(expDate);
+            const status = getExpirationStatus(expDate, sub.renewal_type);
 
             // Generate 6 slots array
             const actualSlotsCount = Math.max(sub.slots_total || 6, subAssigns.length);
@@ -1184,7 +1189,8 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
               {/* Card Resumo da Assinatura Selecionada */}
               {selectedAssignSub && (() => {
                 const subStatus = getExpirationStatus(
-                  selectedAssignSub.expiration_date ? new Date(selectedAssignSub.expiration_date) : null
+                  selectedAssignSub.expiration_date ? new Date(selectedAssignSub.expiration_date) : null,
+                  selectedAssignSub.renewal_type
                 );
                 const subAssigns = assigns.filter(a => a.subscription_id === selectedAssignSub.id);
                 const subSemUsuarioCount = subAssigns.filter(a => a.employees?.name === "Sem usuário").length;

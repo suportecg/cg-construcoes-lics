@@ -1,7 +1,25 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, Suspense, useCallback } from "react";
+import { useSearchParams } from "next/navigation";
 import { createClient } from "@/utils/supabase/client";
+
+function ManageURLParamsHandler({
+  onParams
+}: {
+  onParams: (p: { software?: string; status?: string; search?: string }) => void
+}) {
+  const searchParams = useSearchParams();
+  useEffect(() => {
+    const software = searchParams.get("software") || undefined;
+    const status = searchParams.get("status") || undefined;
+    const search = searchParams.get("search") || undefined;
+    if (software || status || search) {
+      onParams({ software, status, search });
+    }
+  }, [searchParams, onParams]);
+  return null;
+}
 import { 
   PlusCircle, 
   UserPlus, 
@@ -19,21 +37,46 @@ import {
   Search,
   RefreshCcw,
   CalendarDays,
-  ArrowRight
+  Eye,
+  Layers,
+  Shield
 } from "lucide-react";
-import Link from "next/link";
 import { CustomSelect } from "@/components/ui/CustomSelect";
 import { ImportPage } from "@/components/import/ImportPage";
+import { UniversalLicenseModal } from "@/components/admin/licenses/UniversalLicenseModal";
+import { LicenseDetailModal, DetailSubscription, DetailAssignment } from "@/components/admin/licenses/LicenseDetailModal";
+import { getSoftwareProducts, getSoftwareProductFieldsMap } from "@/utils/licensing/queries";
+import { SoftwareProduct, SoftwareProductField, PRODUCT_COLOR_OPTIONS } from "@/types/licensing";
 
 const MAGIC_DATE = '2099-12-31';
+
+export interface ManageEmployee {
+  id: string;
+  name: string;
+  email?: string;
+  corporate_email?: string;
+  department?: string;
+  observations?: string;
+  [key: string]: unknown;
+}
 
 export default function ManagePage() {
   const supabase = createClient();
   const [loading, setLoading] = useState(true);
   
-  const [subscriptions, setSubscriptions] = useState<any[]>([]);
-  const [employees, setEmployees] = useState<any[]>([]);
-  const [assignments, setAssignments] = useState<any[]>([]);
+  const [subscriptions, setSubscriptions] = useState<DetailSubscription[]>([]);
+  const [employees, setEmployees] = useState<ManageEmployee[]>([]);
+  const [assignments, setAssignments] = useState<DetailAssignment[]>([]);
+
+  // Universal Licensing State
+  const [softwareProducts, setSoftwareProducts] = useState<SoftwareProduct[]>([]);
+  const [customFieldsMap, setCustomFieldsMap] = useState<Record<string, SoftwareProductField[]>>({});
+  const [universalModalOpen, setUniversalModalOpen] = useState(false);
+  const [universalModalEditData, setUniversalModalEditData] = useState<DetailSubscription | null>(null);
+  const [detailModalOpen, setDetailModalOpen] = useState(false);
+  const [detailSubscription, setDetailSubscription] = useState<DetailSubscription | null>(null);
+  const [selectedSoftwareFilter, setSelectedSoftwareFilter] = useState<string>("all");
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>("all");
 
   // Employee Status Filter State ('all' | 'unassigned' | 'assigned')
   const [empStatusFilter, setEmpStatusFilter] = useState<"all" | "unassigned" | "assigned">("all");
@@ -54,16 +97,28 @@ export default function ManagePage() {
   const [empSearchQuery, setEmpSearchQuery] = useState("");
 
   // Modals
-  const [editingSub, setEditingSub] = useState<any>(null);
-  const [deletingSub, setDeletingSub] = useState<any>(null);
-  const [editingEmp, setEditingEmp] = useState<any>(null);
+  const [editingSub, setEditingSub] = useState<DetailSubscription | null>(null);
+  const [deletingSub, setDeletingSub] = useState<DetailSubscription | null>(null);
+  const [editingEmp, setEditingEmp] = useState<ManageEmployee | null>(null);
+
+  const handleURLParams = useCallback((p: { software?: string; status?: string; search?: string }) => {
+    if (p.software) setSelectedSoftwareFilter(p.software);
+    if (p.status === "unassigned" || p.status === "assigned") {
+      setEmpStatusFilter(p.status);
+    } else if (p.status) {
+      setSelectedStatusFilter(p.status);
+    }
+    if (p.search) setSubSearchQuery(p.search);
+  }, []);
 
   const fetchData = async () => {
     try {
-      const [subsRes, empsRes, assignsRes] = await Promise.all([
+      const [subsRes, empsRes, assignsRes, productsRes, fieldsMapRes] = await Promise.all([
         supabase.from("subscriptions").select("*").order("name"),
         supabase.from("employees").select("*"),
-        supabase.from("assignments").select("*, subscriptions(name), employees(name, email)")
+        supabase.from("assignments").select("*, subscriptions(name), employees(name, email)"),
+        getSoftwareProducts(supabase),
+        getSoftwareProductFieldsMap(supabase)
       ]);
       
       const emps = empsRes.data || [];
@@ -75,6 +130,8 @@ export default function ManagePage() {
       setSubscriptions(subsRes.data || []);
       setEmployees(emps);
       setAssignments(assigns);
+      setSoftwareProducts(productsRes);
+      setCustomFieldsMap(fieldsMapRes);
     } catch (e) {
       console.error(e);
     } finally {
@@ -83,13 +140,17 @@ export default function ManagePage() {
   };
 
   useEffect(() => {
-    fetchData();
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get("filter") === "sem_licenca") {
-        setEmpStatusFilter("unassigned");
+    const timer = setTimeout(() => {
+      fetchData();
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("filter") === "sem_licenca") {
+          setEmpStatusFilter("unassigned");
+        }
       }
-    }
+    }, 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const notify = (msg: string, isError = false) => {
@@ -108,11 +169,24 @@ export default function ManagePage() {
 
     const finalDate = subForm.auto_renew ? MAGIC_DATE : subForm.expiration_date;
 
+    const { data: defaultProduct } = await supabase
+      .from("software_products")
+      .select("id")
+      .eq("slug", "microsoft-365")
+      .maybeSingle();
+
+    const m365Id = defaultProduct?.id;
+
     const { error } = await supabase.from("subscriptions").insert([{
       name: subForm.name,
       account_email: subForm.account_email,
       expiration_date: finalDate,
-      slots_total: Number(subForm.slots_total)
+      slots_total: Number(subForm.slots_total),
+      software_product_id: m365Id,
+      duration_type: "SUBSCRIPTION",
+      renewal_type: subForm.auto_renew ? "AUTOMATIC_CARD" : "MANUAL",
+      billing_currency: "BRL",
+      metadata: {}
     }]);
     if (error) {
       notify(error.message, true);
@@ -127,6 +201,7 @@ export default function ManagePage() {
   // 2. Update Subscription
   const handleUpdateSubscription = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!editingSub) return;
     setSubmitting(true);
     
     const finalDate = editingSub.auto_renew ? MAGIC_DATE : editingSub.expiration_date;
@@ -135,7 +210,8 @@ export default function ManagePage() {
       name: editingSub.name,
       account_email: editingSub.account_email,
       expiration_date: finalDate,
-      slots_total: Number(editingSub.slots_total)
+      slots_total: Number(editingSub.slots_total),
+      renewal_type: editingSub.auto_renew ? "AUTOMATIC_CARD" : "MANUAL"
     }).eq("id", editingSub.id);
 
     if (error) {
@@ -149,9 +225,9 @@ export default function ManagePage() {
   };
 
   // 3. Renew Subscription (+1 Year)
-  const handleRenewSubscription = async (sub: any) => {
+  const handleRenewSubscription = async (sub: { id: string; name: string; expiration_date?: string }) => {
     setSubmitting(true);
-    const dateObj = new Date(sub.expiration_date);
+    const dateObj = new Date(sub.expiration_date || new Date().toISOString());
     dateObj.setFullYear(dateObj.getFullYear() + 1);
     const newDateStr = dateObj.toISOString().split('T')[0];
 
@@ -170,6 +246,7 @@ export default function ManagePage() {
 
   // 4. Delete Subscription
   const confirmDeleteSubscription = async () => {
+    if (!deletingSub) return;
     setSubmitting(true);
     const { error } = await supabase.from("subscriptions").delete().eq("id", deletingSub.id);
     if (error) {
@@ -202,6 +279,7 @@ export default function ManagePage() {
   // 6. Update Employee
   const handleUpdateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!editingEmp) return;
     setSubmitting(true);
     const { error } = await supabase.from("employees").update({
       name: editingEmp.name,
@@ -317,26 +395,46 @@ export default function ManagePage() {
   });
 
   const filteredSubscriptions = subscriptions.filter(s => {
+    // 1. Filtro por Software
+    if (selectedSoftwareFilter !== "all") {
+      const prod = softwareProducts.find(p => p.id === s.software_product_id);
+      if (s.software_product_id !== selectedSoftwareFilter && prod?.slug !== selectedSoftwareFilter) return false;
+    }
+
+    // 2. Filtro por Status
+    if (selectedStatusFilter === "ativas") {
+      if (s.duration_type === "PERPETUAL" || s.duration_type === "NO_EXPIRATION") {
+        // Vitalícia / Sem vencimento é considerada ativa
+      } else if (!s.expiration_date || (s.expiration_date < new Date().toISOString().split('T')[0] && !s.expiration_date.startsWith('2099'))) {
+        return false;
+      }
+    } else if (selectedStatusFilter === "vencidas") {
+      if (s.duration_type === "PERPETUAL" || s.duration_type === "NO_EXPIRATION") return false;
+      if (!s.expiration_date || s.expiration_date.startsWith('2099') || s.expiration_date >= new Date().toISOString().split('T')[0]) {
+        return false;
+      }
+    } else if (selectedStatusFilter === "vencimento") {
+      if (s.duration_type === "PERPETUAL" || s.duration_type === "NO_EXPIRATION") return false;
+      if (!s.expiration_date || s.expiration_date.startsWith('2099')) return false;
+      const diffTime = new Date(s.expiration_date).getTime() - new Date().getTime();
+      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+      if (diffDays < 0 || diffDays > 90) return false;
+    } else if (selectedStatusFilter === "auto") {
+      if (!s.expiration_date?.startsWith('2099')) return false;
+    } else if (selectedStatusFilter === "vitalicia") {
+      if (s.duration_type !== "PERPETUAL" && s.duration_type !== "NO_EXPIRATION") return false;
+    }
+
+    // 3. Pesquisa em texto
     if (!subSearchQuery) return true;
     const q = subSearchQuery.toLowerCase();
-    return s.name?.toLowerCase().includes(q) || s.account_email?.toLowerCase().includes(q);
+    const matchesName = s.name?.toLowerCase().includes(q);
+    const matchesEmail = s.account_email?.toLowerCase().includes(q);
+    const matchesUnit = s.organization_unit?.toLowerCase().includes(q);
+    const prod = softwareProducts.find(p => p.id === s.software_product_id);
+    const matchesProd = prod?.name?.toLowerCase().includes(q);
+    return matchesName || matchesEmail || matchesUnit || matchesProd;
   });
-
-  const handleQuickSelectEmployee = (empId: string) => {
-    setAssignForm(prev => {
-      let subId = prev.subscription_id;
-      if (!subId) {
-        const subWithFreeSlot = subscriptions.find(s => {
-          const currentAssigns = assignments.filter(a => a.subscription_id === s.id);
-          return currentAssigns.length < (s.slots_total || 6);
-        });
-        if (subWithFreeSlot) subId = subWithFreeSlot.id;
-      }
-      return { subscription_id: subId, employee_id: empId };
-    });
-    document.getElementById("assign-form-section")?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    notify("Colaborador selecionado no formulário de atribuição!");
-  };
 
   const filteredEmployees = employees.filter(e => {
     if (empStatusFilter === "unassigned") {
@@ -353,6 +451,9 @@ export default function ManagePage() {
 
   return (
     <div className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 lg:px-8 flex-1 flex flex-col gap-8 relative">
+      <Suspense fallback={null}>
+        <ManageURLParamsHandler onParams={handleURLParams} />
+      </Suspense>
       
       {/* Edit Modal (Subscriptions) */}
       {editingSub && (
@@ -492,13 +593,59 @@ export default function ManagePage() {
       )}
 
 
-      <div>
-        <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
-          Administração Geral
-        </h1>
-        <p className="mt-1 text-sm text-gray-400">
-          Cadastre novas contas M365, insira colaboradores e controle as atribuições (slots).
-        </p>
+      {/* Modais Universais de Licença */}
+      <UniversalLicenseModal
+        isOpen={universalModalOpen}
+        onClose={() => {
+          setUniversalModalOpen(false);
+          setUniversalModalEditData(null);
+        }}
+        onSuccess={() => {
+          fetchData();
+        }}
+        softwareProducts={softwareProducts}
+        customFieldsMap={customFieldsMap}
+        initialData={universalModalEditData}
+        availableEmployees={employees}
+      />
+
+      <LicenseDetailModal
+        isOpen={detailModalOpen}
+        onClose={() => {
+          setDetailModalOpen(false);
+          setDetailSubscription(null);
+        }}
+        subscription={detailSubscription}
+        softwareProduct={softwareProducts.find(p => p.id === detailSubscription?.software_product_id) || null}
+        customFields={detailSubscription ? (customFieldsMap[detailSubscription.software_product_id] || []) : []}
+        assignments={detailSubscription ? assignments.filter(a => a.subscription_id === detailSubscription.id) : []}
+        onEdit={(sub) => {
+          setUniversalModalEditData(sub);
+          setUniversalModalOpen(true);
+        }}
+      />
+
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+            Administração Geral
+          </h1>
+          <p className="mt-1 text-sm text-gray-400">
+            Cadastre novas contas M365 e licenças universais, insira colaboradores e controle as atribuições.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setUniversalModalEditData(null);
+            setUniversalModalOpen(true);
+          }}
+          className="flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-brand-primary to-blue-600 hover:brightness-110 text-white font-extrabold text-sm shadow-lg shadow-brand-primary/20 transition-all shrink-0 cursor-pointer"
+        >
+          <Layers className="h-5 w-5" />
+          <span>Nova Licença (Universal)</span>
+        </button>
       </div>
 
       {/* Seção de Importação via IA */}
@@ -684,7 +831,7 @@ export default function ManagePage() {
                     </div>
                     <button 
                       type="button"
-                      onClick={() => handleRevokeAssignment(a.id, a.employees?.name)}
+                      onClick={() => handleRevokeAssignment(a.id, a.employees?.name || "Desconhecido")}
                       className="p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-500 transition-colors shrink-0"
                       title="Remover Licença (Revogar)"
                     >
@@ -702,9 +849,71 @@ export default function ManagePage() {
             {/* List: Subscriptions (CRUD) */}
             <div className="glass-panel rounded-2xl p-5 border border-card-border flex flex-col max-h-[600px]">
               <div className="flex flex-col gap-3 mb-3">
-                <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                  <CreditCard className="h-4 w-4 text-brand-primary" /> Contas M365
-                </h2>
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                    <CreditCard className="h-4 w-4 text-brand-primary" /> Licenças e Contas ({filteredSubscriptions.length})
+                  </h2>
+                </div>
+
+                {/* Filtro por Software */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 custom-scrollbar">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSoftwareFilter("all")}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 ${
+                      selectedSoftwareFilter === "all"
+                        ? "bg-brand-primary text-white"
+                        : "bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white"
+                    }`}
+                  >
+                    Todos ({subscriptions.length})
+                  </button>
+                  {softwareProducts.map(p => {
+                    const count = subscriptions.filter(s => s.software_product_id === p.id).length;
+                    const isSelected = selectedSoftwareFilter === p.id;
+                    const colorOption = PRODUCT_COLOR_OPTIONS.find(c => c.key === (p.color_key || "blue")) || PRODUCT_COLOR_OPTIONS[0];
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSelectedSoftwareFilter(p.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 ${
+                          isSelected
+                            ? `${colorOption.bg} ${colorOption.text} border ${colorOption.border}`
+                            : "bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white"
+                        }`}
+                      >
+                        {p.name} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Filtro por Status */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 custom-scrollbar">
+                  {[
+                    { key: "all", label: "Todas" },
+                    { key: "ativas", label: "Ativas" },
+                    { key: "vencidas", label: "Vencidas" },
+                    { key: "vencimento", label: "A Vencer (90d)" },
+                    { key: "auto", label: "Automática" },
+                    { key: "vitalicia", label: "Vitalícia / Sem Venc." },
+                  ].map((st) => (
+                    <button
+                      key={st.key}
+                      type="button"
+                      onClick={() => setSelectedStatusFilter(st.key)}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors whitespace-nowrap shrink-0 ${
+                        selectedStatusFilter === st.key
+                          ? "bg-white/20 text-white"
+                          : "bg-black/20 text-gray-500 hover:text-gray-300"
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none">
                     <Search className="h-3.5 w-3.5 text-gray-500" />
@@ -713,39 +922,83 @@ export default function ManagePage() {
                     type="text" 
                     value={subSearchQuery}
                     onChange={e => setSubSearchQuery(e.target.value)}
-                    placeholder="Buscar conta..."
+                    placeholder="Buscar conta ou licença..."
                     className="w-full bg-black/20 border border-card-border rounded-lg pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-brand-primary transition-colors"
                   />
                 </div>
               </div>
+
               <div className="flex-1 overflow-y-auto pr-1 custom-scrollbar flex flex-col gap-2">
                 {filteredSubscriptions.length === 0 ? (
-                  <p className="text-[10px] text-gray-500 text-center py-4">Nenhuma conta.</p>
+                  <p className="text-[10px] text-gray-500 text-center py-4">Nenhuma conta ou licença encontrada.</p>
                 ) : (
                   filteredSubscriptions.map(sub => {
                     const isAutoRenew = sub.expiration_date === MAGIC_DATE;
+                    const prod = softwareProducts.find(p => p.id === sub.software_product_id);
+                    const colorOption = PRODUCT_COLOR_OPTIONS.find(c => c.key === (prod?.color_key || "blue")) || PRODUCT_COLOR_OPTIONS[0];
+
                     return (
-                      <div key={sub.id} className="flex flex-col p-2 rounded-lg bg-black/20 hover:bg-[#161e2f]/40 border border-transparent hover:border-card-border transition-colors">
+                      <div key={sub.id} className="flex flex-col p-2.5 rounded-xl bg-black/20 hover:bg-[#161e2f]/40 border border-transparent hover:border-card-border transition-all">
                         <div className="flex items-center justify-between mb-1">
                           <div className="truncate pr-2">
-                            <p className="text-xs font-bold text-gray-300 truncate">{sub.name}</p>
-                            <p className="text-[9px] text-gray-500">{sub.slots_total === 1 ? 'Única' : 'Family (6)'} {sub.package_type ? `• ${sub.package_type}` : ''}</p>
+                            <div className="flex items-center gap-1.5 mb-0.5">
+                              {prod && (
+                                <span className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase ${colorOption.bg} ${colorOption.text}`}>
+                                  {prod.name}
+                                </span>
+                              )}
+                              <span className="text-[9px] text-gray-500 font-mono">
+                                {sub.duration_type === "PERPETUAL" ? "Vitalícia" : sub.duration_type === "NO_EXPIRATION" ? "Sem Vencimento" : isAutoRenew ? "Automática" : sub.expiration_date || "Assinatura"}
+                              </span>
+                            </div>
+                            <p className="text-xs font-bold text-gray-200 truncate">{sub.name}</p>
+                            <p className="text-[10px] text-gray-500 truncate">{sub.account_email || "Sem e-mail"} • {sub.slots_total === 1 ? 'Única (1 vaga)' : `Multi (${sub.slots_total} vagas)`}</p>
                           </div>
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            <button onClick={() => setEditingSub({ ...sub, auto_renew: isAutoRenew })} className="p-1.5 text-gray-500 hover:text-white transition-colors" title="Editar">
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDetailSubscription(sub);
+                                setDetailModalOpen(true);
+                              }}
+                              className="p-1.5 text-gray-400 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+                              title="Ver Detalhes e Campos"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUniversalModalEditData(sub);
+                                setUniversalModalOpen(true);
+                              }}
+                              className="p-1.5 text-gray-400 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+                              title="Editar Licença (Universal)"
+                            >
                               <Edit2 className="h-3.5 w-3.5" />
                             </button>
-                            <button onClick={() => setDeletingSub(sub)} className="p-1.5 text-gray-500 hover:text-red-500 transition-colors" title="Excluir">
+                            <button
+                              type="button"
+                              onClick={() => setDeletingSub(sub)}
+                              className="p-1.5 text-gray-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
+                              title="Excluir"
+                            >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
                         </div>
                         
-                        {/* Botão de Renovar Rápido ou Cartão */}
-                        {isAutoRenew ? (
+                        {/* Botão de Status ou Renovar */}
+                        {sub.duration_type === "PERPETUAL" || sub.duration_type === "NO_EXPIRATION" ? (
+                          <div className="mt-1 flex items-center justify-center gap-1.5 w-full py-1 rounded-md bg-purple-500/10 border border-purple-500/20 text-purple-300 text-[10px] font-bold">
+                            <Shield className="h-3 w-3" />
+                            {sub.duration_type === "PERPETUAL" ? "Licença Vitalícia (Perpetual)" : "Sem Vencimento"}
+                          </div>
+                        ) : isAutoRenew ? (
                           <div className="mt-1 flex items-center justify-center gap-1.5 w-full py-1.5 rounded-md bg-purple-500/10 border border-purple-500/20 text-purple-400 text-[10px] font-bold">
                             <CreditCard className="h-3 w-3" />
-                            Automática
+                            Automática (2099-12-31)
                           </div>
                         ) : (
                           <button 

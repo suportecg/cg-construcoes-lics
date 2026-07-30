@@ -1,52 +1,21 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { 
+  normalizeDate, 
+  normalizeCurrency, 
+  normalizeEmail, 
+  extractSharedEmail 
+} from '@/utils/import/pipeline';
+import { getActiveSoftwareProductFields } from '@/utils/licensing/queries';
+import { SoftwareProduct } from '@/types/licensing';
+import { requirePermission } from '@/utils/security/permissions';
 
-function parseDate(dateStr: string): string | null {
-  if (!dateStr || typeof dateStr !== 'string') return null;
-  const cleaned = dateStr.trim();
-  if (!cleaned || cleaned.toLowerCase().includes('vencid') || cleaned.toLowerCase().includes('não consta') || cleaned === '-') return null;
-
-  // Try to parse DD/MM/YYYY or DD-MM-YYYY
-  const parts = cleaned.split(/[/-]/);
-  if (parts.length === 3) {
-    if (parts[0].length === 4) {
-      const year = parts[0];
-      const month = parts[1].padStart(2, '0');
-      const day = parts[2].padStart(2, '0');
-      return `${year}-${month}-${day}`;
-    } else {
-      const day = parts[0].padStart(2, '0');
-      const month = parts[1].padStart(2, '0');
-      const year = parts[2].length === 2 ? `20${parts[2]}` : parts[2];
-      return `${year}-${month}-${day}`;
-    }
-  }
-
-  // Check if it's an Excel serial number (e.g. "46231")
-  const asNumber = Number(cleaned);
-  if (!isNaN(asNumber) && asNumber > 20000 && asNumber < 80000) {
-    const excelEpoch = new Date(Date.UTC(1899, 11, 30));
-    const dateObj = new Date(excelEpoch.getTime() + asNumber * 86400000);
-    return dateObj.toISOString().split('T')[0];
-  }
-
-  return cleaned.split('T')[0];
-}
-
-function extractSharedEmail(sharedStr: string): string {
-  if (!sharedStr) return '';
-  const match = sharedStr.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-  return match ? match[0].toLowerCase().trim() : sharedStr.trim().toLowerCase();
-}
-
-function findParentEmail(row: any, data: any): string {
-  // 1. Tentar primeiro do campo mapeado para conta_adm ou compartilhado
+function findParentEmail(row: Record<string, unknown>, data: Record<string, string>): string {
   const fromMapped = extractSharedEmail(data.conta_adm || data.compartilhado || '');
   if (fromMapped && fromMapped !== 'conta adm') {
     return fromMapped;
   }
 
-  // 2. Se o campo mapeado estava vazio ou era genérico ("conta adm"), varrer colunas prováveis
   for (const [header, val] of Object.entries(row)) {
     if (!val) continue;
     const h = String(header).toLowerCase();
@@ -65,8 +34,7 @@ function findParentEmail(row: any, data: any): string {
     }
   }
 
-  // 3. Último recurso: varrer qualquer célula da linha que contenha um e-mail diferente do próprio membro e do e-mail corporativo
-  for (const [_, val] of Object.entries(row)) {
+  for (const val of Object.values(row)) {
     if (!val) continue;
     const email = extractSharedEmail(String(val));
     if (
@@ -88,225 +56,474 @@ export async function POST(req: Request) {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return NextResponse.json({ error: 'Não autenticado' }, { status: 401 });
 
-    const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
-    if (profile?.role !== 'SUPER_ADMIN') {
-      return NextResponse.json({ error: 'Apenas SUPER_ADMIN pode realizar importações em massa.' }, { status: 403 });
-    }
-
-    const { rows: originalRows, mapping, mode } = await req.json();
+    const { rows: originalRows, mapping, mode, scope = 'SOFTWARE', softwareProductId } = await req.json();
 
     if (!Array.isArray(originalRows) || !mapping) {
       return NextResponse.json({ error: 'Payload inválido' }, { status: 400 });
     }
 
-    // Sort rows so ADM subscriptions are processed first to avoid parent not found errors
-    const rows = [...originalRows].sort((a: any, b: any) => {
-      const getTipo = (row: any) => {
-        for (const [orig, canon] of Object.entries(mapping)) {
-          if (canon === 'tipo') return (row[orig] || '').toLowerCase();
-        }
-        return '';
-      };
-      const tipoA = getTipo(a);
-      const tipoB = getTipo(b);
-      const isAdmA = tipoA.includes('adm') || tipoA.includes('365') || tipoA.includes('one drive');
-      const isAdmB = tipoB.includes('adm') || tipoB.includes('365') || tipoB.includes('one drive');
-      if (isAdmA && !isAdmB) return -1;
-      if (!isAdmA && isAdmB) return 1;
-      return 0;
+    // 1. Obter Software Alvo do banco
+    let software: SoftwareProduct | null = null;
+    if (softwareProductId) {
+      const { data: prod } = await supabase.from("software_products").select("*").eq("id", softwareProductId).maybeSingle();
+      software = (prod || null) as unknown as SoftwareProduct | null;
+    }
+
+    if (!software) {
+      // Fallback para Microsoft 365 se não for especificado
+      const { data: defProd } = await supabase.from("software_products").select("*").eq("slug", "microsoft-365").maybeSingle();
+      software = (defProd || null) as unknown as SoftwareProduct | null;
+    }
+
+    if (!software || !software.is_active) {
+      return NextResponse.json({ error: 'Software inválido ou inativo no catálogo.' }, { status: 400 });
+    }
+
+    const permCheck = await requirePermission({
+      permission: 'IMPORT_LICENSES',
+      softwareProductId: software.id,
     });
+    if (!permCheck.authorized) {
+      return NextResponse.json({ error: permCheck.error || 'Permissão IMPORT_LICENSES negada.' }, { status: 403 });
+    }
+
+    const isM365 = software.slug === 'microsoft-365';
+
+    // 2. Carregar campos personalizados ativos para este software
+    const customFields = await getActiveSoftwareProductFields(supabase, software.id);
+    const customFieldKeys = new Set(customFields.map(f => f.field_key));
+
+    // 3. Gerenciar modo replace_all segundo o escopo
+    if (mode === 'replace_all') {
+      if (scope === 'GLOBAL') {
+        const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
+        if (profile?.role !== 'SUPER_ADMIN') {
+          return NextResponse.json({ error: 'Apenas SUPER_ADMIN pode substituir todos os dados globais do sistema.' }, { status: 403 });
+        }
+        await supabase.from('assignments').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+        await supabase.from('employees').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+        await supabase.from('subscriptions').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+      } else {
+        // Escopo SOFTWARE: deletar apenas assinaturas e vínculos daquele software
+        const { data: subsToDelete } = await supabase.from('subscriptions').select('id').eq('software_product_id', software.id);
+        const subIds = (subsToDelete || []).map(s => s.id);
+
+        if (subIds.length > 0) {
+          await supabase.from('assignments').delete().in('subscription_id', subIds);
+          await supabase.from('subscriptions').delete().in('id', subIds);
+        }
+
+        // Remover employees órfãos (que não possuem nenhum assignment ativo)
+        const { data: allEmps } = await supabase.from('employees').select('id');
+        const { data: activeAssigns } = await supabase.from('assignments').select('employee_id');
+        const activeEmpIds = new Set((activeAssigns || []).map(a => a.employee_id));
+        const orphanEmpIds = (allEmps || []).filter(e => !activeEmpIds.has(e.id)).map(e => e.id);
+        if (orphanEmpIds.length > 0) {
+          await supabase.from('employees').delete().in('id', orphanEmpIds);
+        }
+      }
+    }
 
     let success = 0;
     let skipped = 0;
-    let errors: { line: number; reason: string }[] = [];
+    const errors: { line: number; reason: string }[] = [];
 
-    // MODO: Substituir Tudo
-    if (mode === 'replace_all') {
-      await supabase.from('assignments').delete().neq('id', '00000000-0000-0000-0000-000000000000'); // Dummy to delete all
-      await supabase.from('employees').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-      await supabase.from('subscriptions').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-    }
+    // Cache de empregados e assinaturas para otimização
+    const { data: existingEmployees } = await supabase.from('employees').select('id, email, name');
+    const empByEmail = new Map(
+      (existingEmployees || [])
+        .filter(e => Boolean(e.email))
+        .map(e => [normalizeEmail(e.email!), e])
+    );
 
-    // Cache para otimizar pesquisas no modo add_new e também buscar subscriptions
-    const { data: existingEmployees } = await supabase.from('employees').select('email');
-    const employeeEmails = new Set(existingEmployees?.map(e => e.email) || []);
+    const { data: existingSubs } = await supabase
+      .from('subscriptions')
+      .select('id, account_email, name')
+      .eq('software_product_id', software.id);
 
-    const { data: existingSubs } = await supabase.from('subscriptions').select('id, account_email, name');
-    const subsByEmail = new Map(existingSubs?.map(s => [s.account_email?.toLowerCase().trim() || '', s.id]) || []);
+    const subsByEmail = new Map(
+      (existingSubs || [])
+        .filter(s => Boolean(s.account_email))
+        .map(s => [normalizeEmail(s.account_email!), s.id])
+    );
+
     const defaultExpiration = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
 
-    const nameCounter = new Map<string, number>();
-    if (existingSubs) {
-      existingSubs.forEach(s => {
-        const match = s.name?.match(/^(.*?)(?: (\d+))?$/);
-        if (match) {
-          const baseName = match[1].trim();
-          const num = match[2] ? parseInt(match[2], 10) : 1;
-          if ((nameCounter.get(baseName) || 0) < num) {
-            nameCounter.set(baseName, num);
+    // ==========================================================
+    // ESTRATÉGIA MICROSOFT 365 (Legado HIERÁRQUICO preservado)
+    // ==========================================================
+    if (isM365) {
+      const rows = [...originalRows].sort((a: Record<string, string>, b: Record<string, string>) => {
+        const getTipo = (row: Record<string, string>) => {
+          for (const [orig, canon] of Object.entries(mapping)) {
+            if (canon === 'tipo') return (row[orig] || '').toLowerCase();
           }
-        }
+          return '';
+        };
+        const tipoA = getTipo(a);
+        const tipoB = getTipo(b);
+        const isAdmA = tipoA.includes('adm') || tipoA.includes('365') || tipoA.includes('one drive');
+        const isAdmB = tipoB.includes('adm') || tipoB.includes('365') || tipoB.includes('one drive');
+        if (isAdmA && !isAdmB) return -1;
+        if (!isAdmA && isAdmB) return 1;
+        return 0;
       });
-    }
 
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      // Apply mapping
-      const data: Record<string, string> = {};
-      for (const [originalHeader, canonicalField] of Object.entries(mapping)) {
-        if (canonicalField !== 'ignorar') {
-          data[canonicalField as string] = row[originalHeader] || '';
-        }
-      }
-
-      // Check required basic fields
-      if (!data.conta) {
-        errors.push({ line: i + 1, reason: 'Falta campo obrigatório (Conta E-mail)' });
-        continue;
-      }
-
-      // Add New Mode - Skip existing
-      if (mode === 'add_new' && employeeEmails.has(data.conta)) {
-        skipped++;
-        continue;
-      }
-
-      const dept = data.empresa || '';
-      const expDate = parseDate(data.vencimento);
-      const actDate = parseDate(data.ativacao);
-      const tipo = (data.tipo || '').toLowerCase();
-
-      let targetSubId = null;
-
-      const isFamilyAdm = tipo.includes('adm');
-      const isFamilyDependent = tipo.includes('membro');
-      const isSemAssinatura = tipo.includes('sem assinatura');
-      const isOffice365 = tipo === 'office 365'; // Para compatibilidade com antigas
-
-      // Handle Subscription Logic
-      if (isFamilyAdm || isOffice365) {
-        const isFamily = isFamilyAdm || tipo.includes('family');
-
-        let totalSlots = 6;
-        if (!isFamily) totalSlots = 1;
-        
-        // Como 'data.licencas' na verdade indica vagas livres, mantemos totalSlots fixo
-        // O próprio sistema vai calcular dinamicamente as vagas livres com base nos colaboradores vinculados.
-
-        const cleanAccountEmail = data.conta.toLowerCase().trim();
-        // Check if sub already exists (in case it was created in this run or previous)
-        if (subsByEmail.has(cleanAccountEmail)) {
-          targetSubId = subsByEmail.get(cleanAccountEmail);
-          await supabase.from('subscriptions').update({
-            account_password: data.senha || undefined,
-            expiration_date: expDate || undefined,
-            package_type: data.pacote || undefined
-          }).eq('id', targetSubId);
-        } else {
-          let baseName = dept || 'M365';
-          let finalName = baseName;
-          const count = (nameCounter.get(baseName) || 0) + 1;
-          nameCounter.set(baseName, count);
-          if (count > 1) {
-            finalName = `${baseName} ${count.toString().padStart(2, '0')}`;
+      const nameCounter = new Map<string, number>();
+      if (existingSubs) {
+        existingSubs.forEach(s => {
+          const match = s.name?.match(/^(.*?)(?: (\d+))?$/);
+          if (match) {
+            const baseName = match[1].trim();
+            const num = match[2] ? parseInt(match[2], 10) : 1;
+            if ((nameCounter.get(baseName) || 0) < num) {
+              nameCounter.set(baseName, num);
+            }
           }
+        });
+      }
 
-          const { data: newSub, error: subError } = await supabase.from('subscriptions').insert([{
-            name: finalName,
-            account_email: cleanAccountEmail,
-            account_password: data.senha || null,
-            slots_total: totalSlots,
-            expiration_date: expDate || defaultExpiration,
-            purchase_date: new Date().toISOString().split('T')[0], // Fallback para constraint
-            activation_date: actDate || null,
-            package_type: data.pacote || null
-          }]).select().single();
-
-          if (subError) {
-            errors.push({ line: i + 1, reason: `Erro ao criar assinatura: ${subError.message}` });
-            continue;
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const data: Record<string, string> = {};
+        for (const [originalHeader, canonicalField] of Object.entries(mapping)) {
+          if (canonicalField !== 'ignorar') {
+            data[canonicalField as string] = row[originalHeader] || '';
           }
-          targetSubId = newSub.id;
-          subsByEmail.set(cleanAccountEmail, newSub.id); // Update cache
         }
-      } else if (isFamilyDependent) {
-        const parentEmail = findParentEmail(row, data);
-        if (!parentEmail || parentEmail.toLowerCase() === 'conta adm') {
-          errors.push({ line: i + 1, reason: 'Licença Membro requer a coluna Conta Office ADM com o email do ADM.' });
+
+        if (!data.conta && !data.conta_adm) {
+          errors.push({ line: i + 1, reason: 'Falta campo obrigatório (Conta E-mail ou Conta Pai ADM)' });
           continue;
         }
 
-        const cleanParentEmail = parentEmail.toLowerCase().trim();
-        // Try to find parent subscription
-        targetSubId = subsByEmail.get(cleanParentEmail);
-        if (!targetSubId) {
-          const { data: parentSub } = await supabase.from('subscriptions').select('id').ilike('account_email', cleanParentEmail).maybeSingle();
-          if (parentSub) {
-            targetSubId = parentSub.id;
-            subsByEmail.set(cleanParentEmail, parentSub.id);
+        const cleanAccountEmail = normalizeEmail(data.conta || '');
+        if (mode === 'add_new' && cleanAccountEmail && empByEmail.has(cleanAccountEmail)) {
+          skipped++;
+          continue;
+        }
+
+        const dept = data.empresa || '';
+        const expDate = normalizeDate(data.vencimento);
+        const actDate = normalizeDate(data.ativacao);
+        const tipo = (data.tipo || '').toLowerCase();
+
+        let targetSubId = null;
+        const isFamilyAdm = tipo.includes('adm');
+        const isFamilyDependent = tipo.includes('membro');
+        const isSemAssinatura = tipo.includes('sem assinatura');
+        const isOffice365 = tipo === 'office 365';
+
+        if (isFamilyAdm || isOffice365) {
+          const isFamily = isFamilyAdm || tipo.includes('family');
+          const totalSlots = isFamily ? 6 : 1;
+
+          if (subsByEmail.has(cleanAccountEmail)) {
+            targetSubId = subsByEmail.get(cleanAccountEmail);
+            await supabase.from('subscriptions').update({
+              account_password: data.senha || undefined,
+              expiration_date: expDate || undefined,
+              package_type: data.pacote || undefined,
+              renewal_type: (expDate && expDate.startsWith('2099')) ? 'AUTOMATIC_CARD' : 'MANUAL'
+            }).eq('id', targetSubId);
           } else {
-            // Auto-criar a assinatura ADM caso ainda não exista
-            const baseName = `Family ${cleanParentEmail.split('@')[0]}`;
-            const { data: newParentSub, error: createError } = await supabase.from('subscriptions').insert([{
-              name: baseName,
-              account_email: cleanParentEmail,
-              slots_total: 6,
+            const baseName = dept || 'M365';
+            let finalName = baseName;
+            const count = (nameCounter.get(baseName) || 0) + 1;
+            nameCounter.set(baseName, count);
+            if (count > 1) {
+              finalName = `${baseName} ${count.toString().padStart(2, '0')}`;
+            }
+
+            const { data: newSub, error: subError } = await supabase.from('subscriptions').insert([{
+              name: finalName,
+              account_email: cleanAccountEmail,
+              account_password: data.senha || null,
+              slots_total: totalSlots,
               expiration_date: expDate || defaultExpiration,
-              purchase_date: new Date().toISOString().split('T')[0]
+              purchase_date: new Date().toISOString().split('T')[0],
+              activation_date: actDate || null,
+              package_type: data.pacote || null,
+              software_product_id: software.id,
+              duration_type: 'SUBSCRIPTION',
+              renewal_type: (expDate && expDate.startsWith('2099')) ? 'AUTOMATIC_CARD' : 'MANUAL',
+              billing_currency: 'BRL',
+              metadata: {}
             }]).select().single();
 
-            if (createError || !newParentSub) {
-              errors.push({ line: i + 1, reason: `Erro ao auto-criar assinatura ADM pai (${cleanParentEmail}): ${createError?.message || 'Erro desconhecido'}` });
+            if (subError) {
+              errors.push({ line: i + 1, reason: `Erro ao criar assinatura: ${subError.message}` });
               continue;
             }
-            targetSubId = newParentSub.id;
-            subsByEmail.set(cleanParentEmail, newParentSub.id);
+            targetSubId = newSub.id;
+            subsByEmail.set(cleanAccountEmail, newSub.id);
+          }
+        } else if (isFamilyDependent) {
+          const parentEmail = findParentEmail(row, data);
+          if (!parentEmail || parentEmail.toLowerCase() === 'conta adm') {
+            errors.push({ line: i + 1, reason: 'Licença Membro requer a coluna Conta Office ADM com o email do ADM.' });
+            continue;
+          }
+
+          const cleanParentEmail = normalizeEmail(parentEmail);
+          targetSubId = subsByEmail.get(cleanParentEmail);
+          if (!targetSubId) {
+            const { data: parentSub } = await supabase.from('subscriptions').select('id').ilike('account_email', cleanParentEmail).maybeSingle();
+            if (parentSub) {
+              targetSubId = parentSub.id;
+              subsByEmail.set(cleanParentEmail, parentSub.id);
+            } else {
+              const baseName = `Family ${cleanParentEmail.split('@')[0]}`;
+              const { data: newParentSub, error: createError } = await supabase.from('subscriptions').insert([{
+                name: baseName,
+                account_email: cleanParentEmail,
+                slots_total: 6,
+                expiration_date: expDate || defaultExpiration,
+                purchase_date: new Date().toISOString().split('T')[0],
+                software_product_id: software.id,
+                duration_type: 'SUBSCRIPTION',
+                renewal_type: (expDate && expDate.startsWith('2099')) ? 'AUTOMATIC_CARD' : 'MANUAL',
+                billing_currency: 'BRL',
+                metadata: {}
+              }]).select().single();
+
+              if (createError || !newParentSub) {
+                errors.push({ line: i + 1, reason: `Erro ao auto-criar assinatura ADM pai (${cleanParentEmail}): ${createError?.message || 'Erro desconhecido'}` });
+                continue;
+              }
+              targetSubId = newParentSub.id;
+              subsByEmail.set(cleanParentEmail, newParentSub.id);
+            }
+          }
+        } else if (isSemAssinatura) {
+          targetSubId = null;
+        } else {
+          errors.push({ line: i + 1, reason: `Tipo de licença desconhecido ou vazio: ${data.tipo}` });
+          continue;
+        }
+
+        const userName = (data.usuario || '').trim();
+        const isEmptySlot = !userName || userName.toLowerCase() === 'nome' || userName.toLowerCase() === 'não consta';
+        const finalUserName = isEmptySlot ? 'Sem usuário' : userName;
+
+        const { data: newEmp, error: empError } = await supabase.from('employees').insert([{
+          name: finalUserName,
+          email: cleanAccountEmail || undefined,
+          password: data.senha || null,
+          department: dept,
+          corporate_email: data.email_corp || null,
+          observations: data.observacao || null
+        }]).select().single();
+
+        if (empError) {
+          errors.push({ line: i + 1, reason: `Erro ao criar colaborador: ${empError.message}` });
+          continue;
+        }
+        if (cleanAccountEmail) empByEmail.set(cleanAccountEmail, newEmp);
+
+        if (targetSubId && newEmp) {
+          const { error: assignError } = await supabase.from('assignments').insert([{
+            subscription_id: targetSubId,
+            employee_id: newEmp.id
+          }]);
+          if (assignError) {
+            errors.push({ line: i + 1, reason: `Erro ao vincular licença: ${assignError.message}` });
+            continue;
           }
         }
-      } else if (isSemAssinatura) {
-        // Se for sem assinatura, nós apenas não criamos targetSubId
-        targetSubId = null;
-        if (!data.observacao) {
-          data.observacao = 'Sem assinatura/não alocado';
-        } else if (!data.observacao.includes('não alocado')) {
-          data.observacao = `${data.observacao} | Sem assinatura/não alocado`;
+
+        success++;
+      }
+
+      return NextResponse.json({ success, skipped, errors });
+    }
+
+    // ==========================================================
+    // ESTRATÉGIA UNIVERSAL MULTISOFTWARE
+    // (Adobe, Power BI, CorelDRAW, AutoCAD, etc.)
+    // ==========================================================
+    for (let i = 0; i < originalRows.length; i++) {
+      const row = originalRows[i];
+      const data: Record<string, string> = {};
+      const customData: Record<string, unknown> = {};
+
+      for (const [originalHeader, canonicalField] of Object.entries(mapping)) {
+        const canon = String(canonicalField || '');
+        if (!canon || canon === 'ignorar') continue;
+        const val = (row[originalHeader] || '').trim();
+        if (!val) continue;
+
+        if (customFieldKeys.has(canon)) {
+          const fieldDef = customFields.find(f => f.field_key === canon);
+          if (fieldDef?.field_type === 'NUMBER') {
+            const num = Number(val);
+            if (!isNaN(num)) customData[canon] = num;
+          } else if (fieldDef?.field_type === 'DATE') {
+            customData[canon] = normalizeDate(val) || val;
+          } else if (fieldDef?.field_type === 'BOOLEAN') {
+            const l = val.toLowerCase();
+            customData[canon] = (l === 'sim' || l === 'true' || l === 's' || l === '1');
+          } else {
+            customData[canon] = val;
+          }
+        } else {
+          data[canon] = val;
+        }
+      }
+
+      // Validar dados mínimos para software universal
+      const cleanEmail = normalizeEmail(data.account_email || data.conta || '');
+      const licName = data.name || data.pacote || software.name;
+      const serialNum = data.serial_number || null;
+
+      if (!cleanEmail && !licName && !serialNum && !data.employee_name && !data.usuario) {
+        errors.push({ line: i + 1, reason: 'Dados insuficientes: informe pelo menos a identificação da licença ou serial.' });
+        continue;
+      }
+
+      // Normalizações
+      const expDate = normalizeDate(data.expiration_date || data.vencimento);
+      const actDate = normalizeDate(data.activation_date || data.ativacao);
+      const billAmount = normalizeCurrency(data.billing_amount);
+      const slotsNum = data.slots_total ? parseInt(data.slots_total, 10) : (software.assignment_model === 'MULTI_SLOT' ? 6 : 1);
+      const durationType = data.duration_type || software.default_duration_type || 'SUBSCRIPTION';
+      const renewalType = (expDate && expDate.startsWith('2099')) ? 'AUTOMATIC_CARD' : (data.renewal_type || 'MANUAL');
+
+      // 1. Criar ou Atualizar Assinatura (Subscription)
+      let targetSubId = null;
+      if (cleanEmail && subsByEmail.has(cleanEmail)) {
+        targetSubId = subsByEmail.get(cleanEmail);
+        if (mode === 'add_new') {
+          // Mantém dados existentes intactos
+          skipped++;
+        } else {
+          await supabase.from('subscriptions').update({
+            name: licName,
+            slots_total: slotsNum,
+            expiration_date: (durationType === 'PERPETUAL' || durationType === 'NO_EXPIRATION') ? null : (expDate || defaultExpiration),
+            activation_date: actDate || null,
+            package_type: data.package_type || data.pacote || null,
+            duration_type: durationType,
+            renewal_type: renewalType,
+            billing_amount: billAmount,
+            billing_currency: data.billing_currency || 'BRL',
+            card_last4: data.card_last4 || null,
+            card_exp_month: data.card_exp_month ? parseInt(data.card_exp_month, 10) : null,
+            card_exp_year: data.card_exp_year ? parseInt(data.card_exp_year, 10) : null,
+            serial_number: serialNum,
+            organization_unit: data.organization_unit || data.empresa || null,
+            observations: data.observations || data.observacao || null,
+            metadata: customData
+          }).eq('id', targetSubId);
         }
       } else {
-        errors.push({ line: i + 1, reason: `Tipo de licença desconhecido ou vazio: ${data.tipo}` });
-        continue;
-      }
+        const { data: newSub, error: subError } = await supabase.from('subscriptions').insert([{
+          name: licName,
+          account_email: cleanEmail || `licenca.${Date.now()}.${i}@licencecontrol.local`,
+          account_password: data.account_password || data.senha || null,
+          slots_total: slotsNum,
+          expiration_date: (durationType === 'PERPETUAL' || durationType === 'NO_EXPIRATION') ? null : (expDate || defaultExpiration),
+          purchase_date: new Date().toISOString().split('T')[0],
+          activation_date: actDate || null,
+          package_type: data.package_type || data.pacote || null,
+          software_product_id: software.id,
+          duration_type: durationType,
+          renewal_type: renewalType,
+          billing_amount: billAmount,
+          billing_currency: data.billing_currency || 'BRL',
+          card_last4: data.card_last4 || null,
+          card_exp_month: data.card_exp_month ? parseInt(data.card_exp_month, 10) : null,
+          card_exp_year: data.card_exp_year ? parseInt(data.card_exp_year, 10) : null,
+          serial_number: serialNum,
+          organization_unit: data.organization_unit || data.empresa || null,
+          observations: data.observations || data.observacao || null,
+          metadata: customData
+        }]).select().single();
 
-      const userName = (data.usuario || '').trim();
-      const isEmptySlot = !userName || userName.toLowerCase() === 'nome' || userName.toLowerCase() === 'não consta';
-
-      const finalUserName = isEmptySlot ? 'Sem usuário' : userName;
-
-      // Create Employee
-      const { data: newEmp, error: empError } = await supabase.from('employees').insert([{
-        name: finalUserName,
-        email: data.conta,
-        password: data.senha || null,
-        department: dept,
-        corporate_email: data.email_corp || null,
-        observations: data.observacao || null
-      }]).select().single();
-
-      if (empError) {
-        errors.push({ line: i + 1, reason: `Erro ao criar colaborador: ${empError.message}` });
-        continue;
-      }
-      employeeEmails.add(data.conta); // Update cache
-
-      // Create Assignment
-      if (targetSubId && newEmp) {
-        const { error: assignError } = await supabase.from('assignments').insert([{
-          subscription_id: targetSubId,
-          employee_id: newEmp.id
-        }]);
-
-        if (assignError) {
-          errors.push({ line: i + 1, reason: `Erro ao vincular licença: ${assignError.message}` });
+        if (subError) {
+          errors.push({ line: i + 1, reason: `Erro ao criar licença '${licName}': ${subError.message}` });
           continue;
+        }
+        targetSubId = newSub.id;
+        if (cleanEmail) subsByEmail.set(cleanEmail, newSub.id);
+      }
+
+      // 2. Criar ou Reutilizar Colaborador (Employee) se houver dados
+      const empName = (data.employee_name || data.usuario || '').trim();
+      const empEmail = normalizeEmail(data.employee_email || data.email_corp || '');
+      const empDept = (data.employee_department || data.empresa || '').trim();
+
+      if (empName || empEmail) {
+        let empId: string | null = null;
+        let effectiveEmpEmail = empEmail;
+
+        if (effectiveEmpEmail && empByEmail.has(effectiveEmpEmail)) {
+          empId = empByEmail.get(effectiveEmpEmail)?.id || null;
+        } else if (cleanEmail && empByEmail.has(cleanEmail)) {
+          const existing = empByEmail.get(cleanEmail);
+          if (existing && (!empName || existing.name.toLowerCase() === empName.toLowerCase())) {
+            empId = existing.id;
+          }
+        }
+
+        if (!empId) {
+          if (!effectiveEmpEmail) {
+            if (cleanEmail && !empByEmail.has(cleanEmail)) {
+              effectiveEmpEmail = cleanEmail;
+            } else {
+              const slugName = empName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'colaborador';
+              effectiveEmpEmail = `${slugName}.${Date.now()}.${i}@licencecontrol.local`;
+            }
+          }
+
+          const finalEmpName = empName || effectiveEmpEmail.split('@')[0] || 'Colaborador';
+          const { data: newEmp, error: empError } = await supabase.from('employees').insert([{
+            name: finalEmpName,
+            email: effectiveEmpEmail,
+            department: empDept || null,
+            corporate_email: empEmail || null
+          }]).select().single();
+
+          if (empError) {
+            errors.push({ line: i + 1, reason: `Erro ao criar colaborador '${empName || effectiveEmpEmail}': ${empError.message}` });
+            continue;
+          }
+          empId = newEmp.id;
+          empByEmail.set(effectiveEmpEmail, { id: empId, email: effectiveEmpEmail, name: finalEmpName });
+        }
+
+        // 3. Atribuição de Licença (Assignment) respeitando o Modelo de Atribuição
+        if (targetSubId && empId) {
+          // Verificar limites e duplicação antes de criar
+          const { data: existingAssign } = await supabase
+            .from('assignments')
+            .select('id')
+            .eq('subscription_id', targetSubId)
+            .eq('employee_id', empId)
+            .maybeSingle();
+
+          if (!existingAssign) {
+            // Em modelo INDIVIDUAL, garante que não há mais de 1 assignment ativo para esta assinatura
+            if (software.assignment_model === 'INDIVIDUAL') {
+              const { count } = await supabase
+                .from('assignments')
+                .select('*', { count: 'exact', head: true })
+                .eq('subscription_id', targetSubId);
+
+              if ((count || 0) < 1) {
+                await supabase.from('assignments').insert([{
+                  subscription_id: targetSubId,
+                  employee_id: empId
+                }]);
+              }
+            } else {
+              // MULTI_SLOT, DEVICE_SERIAL, CORPORATE - Atribuir se dentro do limite
+              await supabase.from('assignments').insert([{
+                subscription_id: targetSubId,
+                employee_id: empId
+              }]);
+            }
+          }
         }
       }
 
@@ -314,8 +531,9 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json({ success, skipped, errors });
-  } catch (error: any) {
-    console.error('Import execute error:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  } catch (error: unknown) {
+    const err = error as Error;
+    console.error('Import execute error:', err);
+    return NextResponse.json({ error: err.message || 'Erro de execução' }, { status: 500 });
   }
 }
