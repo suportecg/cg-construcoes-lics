@@ -1,14 +1,32 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, Suspense, useCallback } from "react";
+import { useSearchParams } from "next/navigation";
 import { createClient } from "@/utils/supabase/client";
-import { 
-  PlusCircle, 
-  UserPlus, 
-  CreditCard, 
-  AlertCircle, 
+
+function ManageURLParamsHandler({
+  onParams
+}: {
+  onParams: (p: { software?: string; status?: string; search?: string }) => void
+}) {
+  const searchParams = useSearchParams();
+  useEffect(() => {
+    const software = searchParams.get("software") || undefined;
+    const status = searchParams.get("status") || undefined;
+    const search = searchParams.get("search") || undefined;
+    if (software || status || search) {
+      onParams({ software, status, search });
+    }
+  }, [searchParams, onParams]);
+  return null;
+}
+import {
+  PlusCircle,
+  UserPlus,
+  CreditCard,
+  AlertCircle,
   AlertTriangle,
-  CheckCircle2, 
+  CheckCircle2,
   Trash2,
   Users,
   User,
@@ -19,21 +37,47 @@ import {
   Search,
   RefreshCcw,
   CalendarDays,
-  ArrowRight
+  Eye,
+  Layers,
+  Shield
 } from "lucide-react";
-import Link from "next/link";
 import { CustomSelect } from "@/components/ui/CustomSelect";
 import { ImportPage } from "@/components/import/ImportPage";
+import { UniversalLicenseModal } from "@/components/admin/licenses/UniversalLicenseModal";
+import { LicenseDetailModal, DetailSubscription, DetailAssignment } from "@/components/admin/licenses/LicenseDetailModal";
+import { ConfirmationModal } from "@/components/ui/ConfirmationModal";
+import { getSoftwareProducts, getSoftwareProductFieldsMap } from "@/utils/licensing/queries";
+import { SoftwareProduct, SoftwareProductField, PRODUCT_COLOR_OPTIONS } from "@/types/licensing";
 
 const MAGIC_DATE = '2099-12-31';
+
+export interface ManageEmployee {
+  id: string;
+  name: string;
+  email?: string;
+  corporate_email?: string;
+  department?: string;
+  observations?: string;
+  [key: string]: unknown;
+}
 
 export default function ManagePage() {
   const supabase = createClient();
   const [loading, setLoading] = useState(true);
-  
-  const [subscriptions, setSubscriptions] = useState<any[]>([]);
-  const [employees, setEmployees] = useState<any[]>([]);
-  const [assignments, setAssignments] = useState<any[]>([]);
+
+  const [subscriptions, setSubscriptions] = useState<DetailSubscription[]>([]);
+  const [employees, setEmployees] = useState<ManageEmployee[]>([]);
+  const [assignments, setAssignments] = useState<DetailAssignment[]>([]);
+
+  // Universal Licensing State
+  const [softwareProducts, setSoftwareProducts] = useState<SoftwareProduct[]>([]);
+  const [customFieldsMap, setCustomFieldsMap] = useState<Record<string, SoftwareProductField[]>>({});
+  const [universalModalOpen, setUniversalModalOpen] = useState(false);
+  const [universalModalEditData, setUniversalModalEditData] = useState<DetailSubscription | null>(null);
+  const [detailModalOpen, setDetailModalOpen] = useState(false);
+  const [detailSubscription, setDetailSubscription] = useState<DetailSubscription | null>(null);
+  const [selectedSoftwareFilter, setSelectedSoftwareFilter] = useState<string>("all");
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>("all");
 
   // Employee Status Filter State ('all' | 'unassigned' | 'assigned')
   const [empStatusFilter, setEmpStatusFilter] = useState<"all" | "unassigned" | "assigned">("all");
@@ -54,18 +98,32 @@ export default function ManagePage() {
   const [empSearchQuery, setEmpSearchQuery] = useState("");
 
   // Modals
-  const [editingSub, setEditingSub] = useState<any>(null);
-  const [deletingSub, setDeletingSub] = useState<any>(null);
-  const [editingEmp, setEditingEmp] = useState<any>(null);
+  const [editingSub, setEditingSub] = useState<DetailSubscription | null>(null);
+  const [deletingSub, setDeletingSub] = useState<DetailSubscription | null>(null);
+  const [editingEmp, setEditingEmp] = useState<ManageEmployee | null>(null);
+  const [confirmDeleteEmpModal, setConfirmDeleteEmpModal] = useState<{ isOpen: boolean; empId: string; empName: string } | null>(null);
+  const [confirmRevokeModal, setConfirmRevokeModal] = useState<{ isOpen: boolean; assignId: string; empName: string } | null>(null);
+
+  const handleURLParams = useCallback((p: { software?: string; status?: string; search?: string }) => {
+    if (p.software) setSelectedSoftwareFilter(p.software);
+    if (p.status === "unassigned" || p.status === "assigned") {
+      setEmpStatusFilter(p.status);
+    } else if (p.status) {
+      setSelectedStatusFilter(p.status);
+    }
+    if (p.search) setSubSearchQuery(p.search);
+  }, []);
 
   const fetchData = async () => {
     try {
-      const [subsRes, empsRes, assignsRes] = await Promise.all([
+      const [subsRes, empsRes, assignsRes, productsRes, fieldsMapRes] = await Promise.all([
         supabase.from("subscriptions").select("*").order("name"),
         supabase.from("employees").select("*"),
-        supabase.from("assignments").select("*, subscriptions(name), employees(name, email)")
+        supabase.from("assignments").select("*, subscriptions(name), employees(name, email)"),
+        getSoftwareProducts(supabase),
+        getSoftwareProductFieldsMap(supabase)
       ]);
-      
+
       const emps = empsRes.data || [];
       emps.sort((a, b) => a.name.localeCompare(b.name));
 
@@ -75,6 +133,8 @@ export default function ManagePage() {
       setSubscriptions(subsRes.data || []);
       setEmployees(emps);
       setAssignments(assigns);
+      setSoftwareProducts(productsRes);
+      setCustomFieldsMap(fieldsMapRes);
     } catch (e) {
       console.error(e);
     } finally {
@@ -83,13 +143,17 @@ export default function ManagePage() {
   };
 
   useEffect(() => {
-    fetchData();
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get("filter") === "sem_licenca") {
-        setEmpStatusFilter("unassigned");
+    const timer = setTimeout(() => {
+      fetchData();
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("filter") === "sem_licenca") {
+          setEmpStatusFilter("unassigned");
+        }
       }
-    }
+    }, 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const notify = (msg: string, isError = false) => {
@@ -108,11 +172,25 @@ export default function ManagePage() {
 
     const finalDate = subForm.auto_renew ? MAGIC_DATE : subForm.expiration_date;
 
+    const { data: defaultProduct } = await supabase
+      .from("software_products")
+      .select("id")
+      .eq("slug", "microsoft-365")
+      .maybeSingle();
+
+    const m365Id = defaultProduct?.id;
+
     const { error } = await supabase.from("subscriptions").insert([{
       name: subForm.name,
       account_email: subForm.account_email,
       expiration_date: finalDate,
-      slots_total: Number(subForm.slots_total)
+      slots_total: Number(subForm.slots_total),
+      software_product_id: m365Id,
+      duration_type: "SUBSCRIPTION",
+      renewal_type: subForm.auto_renew ? "AUTOMATIC_CARD" : "MANUAL",
+      billing_currency: "BRL",
+      purchase_date: new Date().toISOString().split("T")[0],
+      metadata: {}
     }]);
     if (error) {
       notify(error.message, true);
@@ -127,15 +205,17 @@ export default function ManagePage() {
   // 2. Update Subscription
   const handleUpdateSubscription = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!editingSub) return;
     setSubmitting(true);
-    
+
     const finalDate = editingSub.auto_renew ? MAGIC_DATE : editingSub.expiration_date;
 
     const { error } = await supabase.from("subscriptions").update({
       name: editingSub.name,
       account_email: editingSub.account_email,
       expiration_date: finalDate,
-      slots_total: Number(editingSub.slots_total)
+      slots_total: Number(editingSub.slots_total),
+      renewal_type: editingSub.auto_renew ? "AUTOMATIC_CARD" : "MANUAL"
     }).eq("id", editingSub.id);
 
     if (error) {
@@ -149,9 +229,9 @@ export default function ManagePage() {
   };
 
   // 3. Renew Subscription (+1 Year)
-  const handleRenewSubscription = async (sub: any) => {
+  const handleRenewSubscription = async (sub: { id: string; name: string; expiration_date?: string }) => {
     setSubmitting(true);
-    const dateObj = new Date(sub.expiration_date);
+    const dateObj = new Date(sub.expiration_date || new Date().toISOString());
     dateObj.setFullYear(dateObj.getFullYear() + 1);
     const newDateStr = dateObj.toISOString().split('T')[0];
 
@@ -170,6 +250,7 @@ export default function ManagePage() {
 
   // 4. Delete Subscription
   const confirmDeleteSubscription = async () => {
+    if (!deletingSub) return;
     setSubmitting(true);
     const { error } = await supabase.from("subscriptions").delete().eq("id", deletingSub.id);
     if (error) {
@@ -202,6 +283,7 @@ export default function ManagePage() {
   // 6. Update Employee
   const handleUpdateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!editingEmp) return;
     setSubmitting(true);
     const { error } = await supabase.from("employees").update({
       name: editingEmp.name,
@@ -220,16 +302,21 @@ export default function ManagePage() {
   };
 
   // 7. Delete Employee
-  const handleDeleteEmployee = async (empId: string, empName: string) => {
-    if (!confirm(`Tem certeza que deseja remover o colaborador "${empName}"? Ele perderá imediatamente a licença caso possua uma.`)) return;
+  const handleDeleteEmployee = (empId: string, empName: string) => {
+    setConfirmDeleteEmpModal({ isOpen: true, empId, empName });
+  };
+
+  const executeDeleteEmployee = async () => {
+    if (!confirmDeleteEmpModal) return;
     setSubmitting(true);
-    const { error } = await supabase.from("employees").delete().eq("id", empId);
+    const { error } = await supabase.from("employees").delete().eq("id", confirmDeleteEmpModal.empId);
     if (error) {
       notify(error.message, true);
     } else {
       notify("Colaborador excluído com sucesso!");
+      setConfirmDeleteEmpModal(null);
       fetchData();
-      if (assignForm.employee_id === empId) {
+      if (assignForm.employee_id === confirmDeleteEmpModal.empId) {
         setAssignForm(prev => ({ ...prev, employee_id: "" }));
       }
     }
@@ -249,7 +336,7 @@ export default function ManagePage() {
     const targetSub = subscriptions.find(s => s.id === assignForm.subscription_id);
     const maxSlots = targetSub?.slots_total || 6;
     const currentAssigns = assignments.filter(a => a.subscription_id === assignForm.subscription_id);
-    
+
     if (currentAssigns.length >= maxSlots) {
       notify(`Esta assinatura já atingiu o limite de ${maxSlots} licenças.`, true);
       setSubmitting(false);
@@ -272,14 +359,19 @@ export default function ManagePage() {
   };
 
   // 9. Revoke Assignment
-  const handleRevokeAssignment = async (assignId: string, empName: string) => {
-    if (!confirm(`Deseja revogar a licença de "${empName}"? O Slot ficará livre imediatamente.`)) return;
+  const handleRevokeAssignment = (assignId: string, empName: string) => {
+    setConfirmRevokeModal({ isOpen: true, assignId, empName });
+  };
+
+  const executeRevokeAssignment = async () => {
+    if (!confirmRevokeModal) return;
     setSubmitting(true);
-    const { error } = await supabase.from("assignments").delete().eq("id", assignId);
+    const { error } = await supabase.from("assignments").delete().eq("id", confirmRevokeModal.assignId);
     if (error) {
       notify(error.message, true);
     } else {
       notify("Licença revogada com sucesso!");
+      setConfirmRevokeModal(null);
       fetchData();
     }
     setSubmitting(false);
@@ -317,26 +409,46 @@ export default function ManagePage() {
   });
 
   const filteredSubscriptions = subscriptions.filter(s => {
+    // 1. Filtro por Software
+    if (selectedSoftwareFilter !== "all") {
+      const prod = softwareProducts.find(p => p.id === s.software_product_id);
+      if (s.software_product_id !== selectedSoftwareFilter && prod?.slug !== selectedSoftwareFilter) return false;
+    }
+
+    // 2. Filtro por Status
+    if (selectedStatusFilter === "ativas") {
+      if (s.duration_type === "PERPETUAL" || s.duration_type === "NO_EXPIRATION") {
+        // Vitalícia / Sem vencimento é considerada ativa
+      } else if (!s.expiration_date || (s.expiration_date < new Date().toISOString().split('T')[0] && !s.expiration_date.startsWith('2099'))) {
+        return false;
+      }
+    } else if (selectedStatusFilter === "vencidas") {
+      if (s.duration_type === "PERPETUAL" || s.duration_type === "NO_EXPIRATION") return false;
+      if (!s.expiration_date || s.expiration_date.startsWith('2099') || s.expiration_date >= new Date().toISOString().split('T')[0]) {
+        return false;
+      }
+    } else if (selectedStatusFilter === "vencimento") {
+      if (s.duration_type === "PERPETUAL" || s.duration_type === "NO_EXPIRATION") return false;
+      if (!s.expiration_date || s.expiration_date.startsWith('2099')) return false;
+      const diffTime = new Date(s.expiration_date).getTime() - new Date().getTime();
+      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+      if (diffDays < 0 || diffDays > 90) return false;
+    } else if (selectedStatusFilter === "auto") {
+      if (!s.expiration_date?.startsWith('2099')) return false;
+    } else if (selectedStatusFilter === "vitalicia") {
+      if (s.duration_type !== "PERPETUAL" && s.duration_type !== "NO_EXPIRATION") return false;
+    }
+
+    // 3. Pesquisa em texto
     if (!subSearchQuery) return true;
     const q = subSearchQuery.toLowerCase();
-    return s.name?.toLowerCase().includes(q) || s.account_email?.toLowerCase().includes(q);
+    const matchesName = s.name?.toLowerCase().includes(q);
+    const matchesEmail = s.account_email?.toLowerCase().includes(q);
+    const matchesUnit = s.organization_unit?.toLowerCase().includes(q);
+    const prod = softwareProducts.find(p => p.id === s.software_product_id);
+    const matchesProd = prod?.name?.toLowerCase().includes(q);
+    return matchesName || matchesEmail || matchesUnit || matchesProd;
   });
-
-  const handleQuickSelectEmployee = (empId: string) => {
-    setAssignForm(prev => {
-      let subId = prev.subscription_id;
-      if (!subId) {
-        const subWithFreeSlot = subscriptions.find(s => {
-          const currentAssigns = assignments.filter(a => a.subscription_id === s.id);
-          return currentAssigns.length < (s.slots_total || 6);
-        });
-        if (subWithFreeSlot) subId = subWithFreeSlot.id;
-      }
-      return { subscription_id: subId, employee_id: empId };
-    });
-    document.getElementById("assign-form-section")?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    notify("Colaborador selecionado no formulário de atribuição!");
-  };
 
   const filteredEmployees = employees.filter(e => {
     if (empStatusFilter === "unassigned") {
@@ -353,7 +465,10 @@ export default function ManagePage() {
 
   return (
     <div className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 lg:px-8 flex-1 flex flex-col gap-8 relative">
-      
+      <Suspense fallback={null}>
+        <ManageURLParamsHandler onParams={handleURLParams} />
+      </Suspense>
+
       {/* Edit Modal (Subscriptions) */}
       {editingSub && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in zoom-in-95">
@@ -369,17 +484,17 @@ export default function ManagePage() {
             <form onSubmit={handleUpdateSubscription} className="flex flex-col gap-4">
               <div>
                 <label className="block text-xs font-semibold text-gray-300 mb-1">Nome/Identificação</label>
-                <input required type="text" value={editingSub.name} onChange={e => setEditingSub({...editingSub, name: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none" />
+                <input required type="text" value={editingSub.name} onChange={e => setEditingSub({ ...editingSub, name: e.target.value })} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none" />
               </div>
-              
+
               <div className="flex flex-col sm:flex-row gap-3">
                 <label className={`flex-1 flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-all ${editingSub.slots_total === 1 ? 'bg-brand-primary/10 border-brand-primary/30 text-brand-primary' : 'border-card-border bg-black/20 text-gray-500 hover:bg-white/5'}`}>
-                  <input type="radio" className="sr-only" checked={editingSub.slots_total === 1} onChange={() => setEditingSub({...editingSub, slots_total: 1})} />
+                  <input type="radio" className="sr-only" checked={editingSub.slots_total === 1} onChange={() => setEditingSub({ ...editingSub, slots_total: 1 })} />
                   <User className="h-4 w-4 shrink-0" />
                   <span className="text-xs font-semibold">Única (1)</span>
                 </label>
                 <label className={`flex-1 flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-all ${editingSub.slots_total === 6 ? 'bg-brand-primary/10 border-brand-primary/30 text-brand-primary' : 'border-card-border bg-black/20 text-gray-500 hover:bg-white/5'}`}>
-                  <input type="radio" className="sr-only" checked={editingSub.slots_total === 6} onChange={() => setEditingSub({...editingSub, slots_total: 6})} />
+                  <input type="radio" className="sr-only" checked={editingSub.slots_total === 6} onChange={() => setEditingSub({ ...editingSub, slots_total: 6 })} />
                   <Users className="h-4 w-4 shrink-0" />
                   <span className="text-xs font-semibold">Family (6)</span>
                 </label>
@@ -387,25 +502,25 @@ export default function ManagePage() {
 
               <div>
                 <label className="block text-xs font-semibold text-gray-300 mb-1">E-mail Admin</label>
-                <input required type="email" value={editingSub.account_email} onChange={e => setEditingSub({...editingSub, account_email: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none" />
+                <input required type="email" value={editingSub.account_email} onChange={e => setEditingSub({ ...editingSub, account_email: e.target.value })} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none" />
               </div>
 
               <div className="flex flex-col gap-2 p-3 rounded-xl bg-black/20 border border-white/5">
                 <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Forma de Renovação</p>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <label className={`flex-1 flex items-center gap-2 p-2 rounded-lg border cursor-pointer transition-all ${!editingSub.auto_renew ? 'bg-brand-primary/10 border-brand-primary/30 text-brand-primary' : 'border-transparent text-gray-500 hover:bg-white/5'}`}>
-                    <input type="radio" className="sr-only" checked={!editingSub.auto_renew} onChange={() => setEditingSub({...editingSub, auto_renew: false})} />
+                    <input type="radio" className="sr-only" checked={!editingSub.auto_renew} onChange={() => setEditingSub({ ...editingSub, auto_renew: false })} />
                     <CalendarDays className="h-3 w-3 shrink-0" />
                     <span className="text-[11px] font-semibold">Manual (Data)</span>
                   </label>
                   <label className={`flex-1 flex items-center gap-2 p-2 rounded-lg border cursor-pointer transition-all ${editingSub.auto_renew ? 'bg-brand-primary/10 border-brand-primary/30 text-brand-primary' : 'border-transparent text-gray-500 hover:bg-white/5'}`}>
-                    <input type="radio" className="sr-only" checked={editingSub.auto_renew} onChange={() => setEditingSub({...editingSub, auto_renew: true})} />
+                    <input type="radio" className="sr-only" checked={editingSub.auto_renew} onChange={() => setEditingSub({ ...editingSub, auto_renew: true })} />
                     <CreditCard className="h-3 w-3 shrink-0" />
                     <span className="text-[11px] font-semibold">Automática (Cartão)</span>
                   </label>
                 </div>
                 {!editingSub.auto_renew && (
-                  <input required type="date" value={editingSub.expiration_date} onChange={e => setEditingSub({...editingSub, expiration_date: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2 mt-1 text-sm text-white focus:border-brand-primary focus:outline-none" />
+                  <input required type="date" value={editingSub.expiration_date} onChange={e => setEditingSub({ ...editingSub, expiration_date: e.target.value })} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2 mt-1 text-sm text-white focus:border-brand-primary focus:outline-none" />
                 )}
               </div>
 
@@ -432,15 +547,15 @@ export default function ManagePage() {
             <form onSubmit={handleUpdateEmployee} className="flex flex-col gap-4">
               <div>
                 <label className="block text-xs font-semibold text-gray-300 mb-1">Nome Completo</label>
-                <input required type="text" value={editingEmp.name} onChange={e => setEditingEmp({...editingEmp, name: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-secondary focus:outline-none" />
+                <input required type="text" value={editingEmp.name} onChange={e => setEditingEmp({ ...editingEmp, name: e.target.value })} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-secondary focus:outline-none" />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-gray-300 mb-1">E-mail Corporativo</label>
-                <input required type="email" value={editingEmp.email} onChange={e => setEditingEmp({...editingEmp, email: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-secondary focus:outline-none" />
+                <input required type="email" value={editingEmp.email} onChange={e => setEditingEmp({ ...editingEmp, email: e.target.value })} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-secondary focus:outline-none" />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-gray-300 mb-1">Setor</label>
-                <input type="text" value={editingEmp.department || ""} onChange={e => setEditingEmp({...editingEmp, department: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-secondary focus:outline-none" />
+                <input type="text" value={editingEmp.department || ""} onChange={e => setEditingEmp({ ...editingEmp, department: e.target.value })} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-secondary focus:outline-none" />
               </div>
               <button disabled={submitting} type="submit" className="mt-2 py-2.5 rounded-xl bg-gradient-to-r from-brand-secondary to-blue-600 hover:brightness-110 text-white font-bold text-sm transition-all shadow-lg shadow-brand-secondary/20">
                 Salvar Alterações
@@ -474,7 +589,7 @@ export default function ManagePage() {
                 </ul>
               </div>
             )}
-            
+
             {impactedAssignments.length === 0 && (
               <p className="text-sm text-gray-400 mb-4">Esta assinatura não possui ninguém utilizando no momento. Pode excluir com segurança.</p>
             )}
@@ -491,14 +606,98 @@ export default function ManagePage() {
         </div>
       )}
 
+      {/* Modal Customizado de Exclusão de Colaborador */}
+      <ConfirmationModal
+        isOpen={!!confirmDeleteEmpModal?.isOpen}
+        onClose={() => setConfirmDeleteEmpModal(null)}
+        onConfirm={executeDeleteEmployee}
+        title="Remover Colaborador"
+        description={
+          <>
+            Tem certeza que deseja remover o colaborador <strong className="text-white">&quot;{confirmDeleteEmpModal?.empName}&quot;</strong>?
+            <br />
+            Ele perderá imediatamente a licença caso possua uma.
+          </>
+        }
+        confirmText="Excluir Colaborador"
+        cancelText="Cancelar"
+        variant="danger"
+        isLoading={submitting}
+      />
 
-      <div>
-        <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
-          Administração Geral
-        </h1>
-        <p className="mt-1 text-sm text-gray-400">
-          Cadastre novas contas M365, insira colaboradores e controle as atribuições (slots).
-        </p>
+      {/* Modal Customizado de Revogação de Licença */}
+      <ConfirmationModal
+        isOpen={!!confirmRevokeModal?.isOpen}
+        onClose={() => setConfirmRevokeModal(null)}
+        onConfirm={executeRevokeAssignment}
+        title="Revogar Licença"
+        description={
+          <>
+            Deseja revogar a licença de <strong className="text-white">&quot;{confirmRevokeModal?.empName}&quot;</strong>?
+            <br />
+            O slot ficará livre imediatamente para nova atribuição.
+          </>
+        }
+        confirmText="Revogar Licença"
+        cancelText="Cancelar"
+        variant="warning"
+        isLoading={submitting}
+      />
+
+
+      {/* Modais Universais de Licença */}
+      <UniversalLicenseModal
+        isOpen={universalModalOpen}
+        onClose={() => {
+          setUniversalModalOpen(false);
+          setUniversalModalEditData(null);
+        }}
+        onSuccess={() => {
+          fetchData();
+        }}
+        softwareProducts={softwareProducts}
+        customFieldsMap={customFieldsMap}
+        initialData={universalModalEditData}
+        availableEmployees={employees}
+      />
+
+      <LicenseDetailModal
+        isOpen={detailModalOpen}
+        onClose={() => {
+          setDetailModalOpen(false);
+          setDetailSubscription(null);
+        }}
+        subscription={detailSubscription}
+        softwareProduct={softwareProducts.find(p => p.id === detailSubscription?.software_product_id) || null}
+        customFields={detailSubscription ? (customFieldsMap[detailSubscription.software_product_id] || []) : []}
+        assignments={detailSubscription ? assignments.filter(a => a.subscription_id === detailSubscription.id) : []}
+        onEdit={(sub) => {
+          setUniversalModalEditData(sub);
+          setUniversalModalOpen(true);
+        }}
+      />
+
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+            Administração Geral
+          </h1>
+          <p className="mt-1 text-sm text-gray-400">
+            Cadastre novas contas M365 e licenças universais, insira colaboradores e controle as atribuições.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setUniversalModalEditData(null);
+            setUniversalModalOpen(true);
+          }}
+          className="flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-brand-primary to-blue-600 hover:brightness-110 text-white font-extrabold text-sm shadow-lg shadow-brand-primary/20 transition-all shrink-0 cursor-pointer"
+        >
+          <Layers className="h-5 w-5" />
+          <span>Nova Licença (Universal)</span>
+        </button>
       </div>
 
       {/* Seção de Importação via IA */}
@@ -519,12 +718,12 @@ export default function ManagePage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
-        
+
         {/* ======================================================== */}
         {/* COLUNA ESQUERDA: CADASTRAR ASSINATURA E COLABORADOR       */}
         {/* ======================================================== */}
         <div className="flex flex-col gap-8">
-          
+
           {/* Form: Subscriptions */}
           <div className="glass-panel rounded-2xl p-6 border border-card-border">
             <h2 className="text-lg font-bold text-white flex items-center gap-2 mb-6">
@@ -534,17 +733,17 @@ export default function ManagePage() {
             <form onSubmit={handleCreateSubscription} className="flex flex-col gap-4">
               <div>
                 <label className="block text-xs font-semibold text-gray-300 mb-1">Nome/Identificação da Conta</label>
-                <input required type="text" value={subForm.name} onChange={e => setSubForm({...subForm, name: e.target.value})} placeholder="Ex: Licença Equipe de Vendas" className="w-full rounded-xl border border-card-border bg-[#090d16] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none transition-colors" />
+                <input required type="text" value={subForm.name} onChange={e => setSubForm({ ...subForm, name: e.target.value })} placeholder="Ex: Licença Equipe de Vendas" className="w-full rounded-xl border border-card-border bg-[#090d16] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none transition-colors" />
               </div>
-              
+
               <div className="flex flex-col sm:flex-row gap-3">
                 <label className={`flex-1 flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-all ${subForm.slots_total === 1 ? 'bg-brand-primary/10 border-brand-primary/30 text-brand-primary' : 'border-card-border bg-black/20 text-gray-500 hover:bg-white/5'}`}>
-                  <input type="radio" className="sr-only" checked={subForm.slots_total === 1} onChange={() => setSubForm({...subForm, slots_total: 1})} />
+                  <input type="radio" className="sr-only" checked={subForm.slots_total === 1} onChange={() => setSubForm({ ...subForm, slots_total: 1 })} />
                   <User className="h-4 w-4 shrink-0" />
                   <span className="text-xs font-semibold">Licença Única (1 vaga)</span>
                 </label>
                 <label className={`flex-1 flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-all ${subForm.slots_total === 6 ? 'bg-brand-primary/10 border-brand-primary/30 text-brand-primary' : 'border-card-border bg-black/20 text-gray-500 hover:bg-white/5'}`}>
-                  <input type="radio" className="sr-only" checked={subForm.slots_total === 6} onChange={() => setSubForm({...subForm, slots_total: 6})} />
+                  <input type="radio" className="sr-only" checked={subForm.slots_total === 6} onChange={() => setSubForm({ ...subForm, slots_total: 6 })} />
                   <Users className="h-4 w-4 shrink-0" />
                   <span className="text-xs font-semibold">Family (6 vagas)</span>
                 </label>
@@ -552,7 +751,7 @@ export default function ManagePage() {
 
               <div>
                 <label className="block text-xs font-semibold text-gray-300 mb-1">E-mail Admin</label>
-                <input required type="email" value={subForm.account_email} onChange={e => setSubForm({...subForm, account_email: e.target.value})} placeholder="admin@empresa.com" className="w-full rounded-xl border border-card-border bg-[#090d16] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none transition-colors" />
+                <input required type="email" value={subForm.account_email} onChange={e => setSubForm({ ...subForm, account_email: e.target.value })} placeholder="admin@empresa.com" className="w-full rounded-xl border border-card-border bg-[#090d16] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none transition-colors" />
               </div>
 
               {/* Toggles Cartão vs Manual */}
@@ -560,19 +759,19 @@ export default function ManagePage() {
                 <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Forma de Renovação</p>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <label className={`flex-1 flex items-center gap-2 p-2 rounded-lg border cursor-pointer transition-all ${!subForm.auto_renew ? 'bg-brand-primary/10 border-brand-primary/30 text-brand-primary' : 'border-transparent text-gray-500 hover:bg-white/5'}`}>
-                    <input type="radio" className="sr-only" checked={!subForm.auto_renew} onChange={() => setSubForm({...subForm, auto_renew: false})} />
+                    <input type="radio" className="sr-only" checked={!subForm.auto_renew} onChange={() => setSubForm({ ...subForm, auto_renew: false })} />
                     <CalendarDays className="h-3 w-3 shrink-0" />
                     <span className="text-[11px] font-semibold">Manual (Data)</span>
                   </label>
                   <label className={`flex-1 flex items-center gap-2 p-2 rounded-lg border cursor-pointer transition-all ${subForm.auto_renew ? 'bg-brand-primary/10 border-brand-primary/30 text-brand-primary' : 'border-transparent text-gray-500 hover:bg-white/5'}`}>
-                    <input type="radio" className="sr-only" checked={subForm.auto_renew} onChange={() => setSubForm({...subForm, auto_renew: true})} />
+                    <input type="radio" className="sr-only" checked={subForm.auto_renew} onChange={() => setSubForm({ ...subForm, auto_renew: true })} />
                     <CreditCard className="h-3 w-3 shrink-0" />
                     <span className="text-[11px] font-semibold">Automática (Cartão)</span>
                   </label>
                 </div>
 
                 {!subForm.auto_renew && (
-                  <input required type="date" value={subForm.expiration_date} onChange={e => setSubForm({...subForm, expiration_date: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#090d16] px-4 py-2 mt-1 text-sm text-white focus:border-brand-primary focus:outline-none transition-colors" />
+                  <input required type="date" value={subForm.expiration_date} onChange={e => setSubForm({ ...subForm, expiration_date: e.target.value })} className="w-full rounded-xl border border-card-border bg-[#090d16] px-4 py-2 mt-1 text-sm text-white focus:border-brand-primary focus:outline-none transition-colors" />
                 )}
               </div>
 
@@ -591,16 +790,16 @@ export default function ManagePage() {
             <form onSubmit={handleCreateEmployee} className="flex flex-col gap-4">
               <div>
                 <label className="block text-xs font-semibold text-gray-300 mb-1">Nome Completo</label>
-                <input required type="text" value={empForm.name} onChange={e => setEmpForm({...empForm, name: e.target.value})} placeholder="Nome do funcionário" className="w-full rounded-xl border border-card-border bg-[#090d16] px-4 py-2.5 text-sm text-white focus:border-brand-secondary focus:outline-none transition-colors" />
+                <input required type="text" value={empForm.name} onChange={e => setEmpForm({ ...empForm, name: e.target.value })} placeholder="Nome do funcionário" className="w-full rounded-xl border border-card-border bg-[#090d16] px-4 py-2.5 text-sm text-white focus:border-brand-secondary focus:outline-none transition-colors" />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-gray-300 mb-1">E-mail</label>
-                  <input required type="email" value={empForm.email} onChange={e => setEmpForm({...empForm, email: e.target.value})} placeholder="email@empresa.com" className="w-full rounded-xl border border-card-border bg-[#090d16] px-4 py-2.5 text-sm text-white focus:border-brand-secondary focus:outline-none transition-colors" />
+                  <input required type="email" value={empForm.email} onChange={e => setEmpForm({ ...empForm, email: e.target.value })} placeholder="email@empresa.com" className="w-full rounded-xl border border-card-border bg-[#090d16] px-4 py-2.5 text-sm text-white focus:border-brand-secondary focus:outline-none transition-colors" />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-300 mb-1">Setor</label>
-                  <input type="text" value={empForm.department} onChange={e => setEmpForm({...empForm, department: e.target.value})} placeholder="Ex: Financeiro" className="w-full rounded-xl border border-card-border bg-[#090d16] px-4 py-2.5 text-sm text-white focus:border-brand-secondary focus:outline-none transition-colors" />
+                  <input type="text" value={empForm.department} onChange={e => setEmpForm({ ...empForm, department: e.target.value })} placeholder="Ex: Financeiro" className="w-full rounded-xl border border-card-border bg-[#090d16] px-4 py-2.5 text-sm text-white focus:border-brand-secondary focus:outline-none transition-colors" />
                 </div>
               </div>
               <button disabled={submitting} type="submit" className="mt-2 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-sm border border-white/10 transition-all flex items-center justify-center gap-2">
@@ -615,11 +814,11 @@ export default function ManagePage() {
         {/* COLUNA DIREITA: ATRIBUIÇÃO, LISTAS E EDIÇÕES              */}
         {/* ======================================================== */}
         <div className="flex flex-col gap-8">
-          
+
           {/* Form: Assignments */}
           <div id="assign-form-section" className="glass-panel rounded-2xl p-6 border border-brand-primary/40 bg-[#161e2f]/50 relative overflow-hidden">
             <div className="absolute top-0 right-0 p-4 opacity-10"><LinkIcon className="h-32 w-32" /></div>
-            
+
             <h2 className="text-lg font-bold text-white flex items-center gap-2 mb-6 relative z-10">
               <Users className="h-5 w-5 text-brand-primary" />
               Atribuir Licença a um Colaborador
@@ -627,27 +826,27 @@ export default function ManagePage() {
             <form onSubmit={handleCreateAssignment} className="flex flex-col gap-5 relative z-10">
               <div>
                 <label className="block text-xs font-semibold text-gray-300 mb-1">1. Selecione a Assinatura (Conta)</label>
-                <CustomSelect 
-                  options={subscriptionOptions} 
-                  value={assignForm.subscription_id} 
-                  onChange={(val) => setAssignForm({ ...assignForm, subscription_id: val })} 
-                  placeholder="Selecione uma assinatura" 
+                <CustomSelect
+                  options={subscriptionOptions}
+                  value={assignForm.subscription_id}
+                  onChange={(val) => setAssignForm({ ...assignForm, subscription_id: val })}
+                  placeholder="Selecione uma assinatura"
                 />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-gray-300 mb-1">
-                  2. Selecione o Colaborador 
+                  2. Selecione o Colaborador
                   <span className="text-gray-500 font-normal ml-1">(Apenas sem licença)</span>
                 </label>
-                <CustomSelect 
-                  options={employeeOptions} 
-                  value={assignForm.employee_id} 
-                  onChange={(val) => setAssignForm({ ...assignForm, employee_id: val })} 
+                <CustomSelect
+                  options={employeeOptions}
+                  value={assignForm.employee_id}
+                  onChange={(val) => setAssignForm({ ...assignForm, employee_id: val })}
                   placeholder={availableEmployees.length > 0 ? "Selecione um colaborador" : "Nenhum colaborador livre!"}
                   disabled={availableEmployees.length === 0}
                 />
               </div>
-              
+
               <button disabled={submitting || !subscriptionOptions.length || !employeeOptions.length} type="submit" className="mt-2 py-3 rounded-xl bg-gradient-to-r from-brand-primary to-brand-secondary hover:from-brand-primary-hover hover:to-brand-primary text-sm font-bold text-white shadow-lg shadow-brand-primary/20 transition-all cursor-pointer disabled:opacity-50 disabled:shadow-none">
                 Atribuir Licença (Preencher 1 Slot)
               </button>
@@ -657,14 +856,14 @@ export default function ManagePage() {
           {/* List: Assignments (Active Connections) */}
           <div className="glass-panel rounded-2xl p-6 border border-card-border">
             <h2 className="text-md font-bold text-white mb-4">Licenças Ativas em Uso</h2>
-            
+
             {/* Search Bar */}
             <div className="relative mb-4">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                 <Search className="h-4 w-4 text-gray-500" />
               </div>
-              <input 
-                type="text" 
+              <input
+                type="text"
                 value={assignSearchQuery}
                 onChange={e => setAssignSearchQuery(e.target.value)}
                 placeholder="Buscar por colaborador ou conta..."
@@ -682,9 +881,9 @@ export default function ManagePage() {
                       <p className="text-sm font-bold text-white truncate">{a.employees?.name}</p>
                       <p className="text-[10px] font-mono text-brand-primary truncate">Conta: {a.subscriptions?.name}</p>
                     </div>
-                    <button 
+                    <button
                       type="button"
-                      onClick={() => handleRevokeAssignment(a.id, a.employees?.name)}
+                      onClick={() => handleRevokeAssignment(a.id, a.employees?.name || "Desconhecido")}
                       className="p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-500 transition-colors shrink-0"
                       title="Remover Licença (Revogar)"
                     >
@@ -698,59 +897,162 @@ export default function ManagePage() {
 
           {/* Dual Lists (Tabs visually) for Edit/Delete */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            
+
             {/* List: Subscriptions (CRUD) */}
             <div className="glass-panel rounded-2xl p-5 border border-card-border flex flex-col max-h-[600px]">
               <div className="flex flex-col gap-3 mb-3">
-                <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                  <CreditCard className="h-4 w-4 text-brand-primary" /> Contas M365
-                </h2>
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                    <CreditCard className="h-4 w-4 text-brand-primary" /> Licenças e Contas ({filteredSubscriptions.length})
+                  </h2>
+                </div>
+
+                {/* Filtro por Software */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 custom-scrollbar">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSoftwareFilter("all")}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 ${selectedSoftwareFilter === "all"
+                        ? "bg-brand-primary text-white"
+                        : "bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white"
+                      }`}
+                  >
+                    Todos ({subscriptions.length})
+                  </button>
+                  {softwareProducts.map(p => {
+                    const count = subscriptions.filter(s => s.software_product_id === p.id).length;
+                    const isSelected = selectedSoftwareFilter === p.id;
+                    const colorOption = PRODUCT_COLOR_OPTIONS.find(c => c.key === (p.color_key || "blue")) || PRODUCT_COLOR_OPTIONS[0];
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSelectedSoftwareFilter(p.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 ${isSelected
+                            ? `${colorOption.bg} ${colorOption.text} border ${colorOption.border}`
+                            : "bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white"
+                          }`}
+                      >
+                        {p.name} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Filtro por Status */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 custom-scrollbar">
+                  {[
+                    { key: "all", label: "Todas" },
+                    { key: "ativas", label: "Ativas" },
+                    { key: "vencidas", label: "Vencidas" },
+                    { key: "vencimento", label: "A Vencer (90d)" },
+                    { key: "auto", label: "Automática" },
+                    { key: "vitalicia", label: "Vitalícia / Sem Venc." },
+                  ].map((st) => (
+                    <button
+                      key={st.key}
+                      type="button"
+                      onClick={() => setSelectedStatusFilter(st.key)}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors whitespace-nowrap shrink-0 ${selectedStatusFilter === st.key
+                          ? "bg-white/20 text-white"
+                          : "bg-black/20 text-gray-500 hover:text-gray-300"
+                        }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none">
                     <Search className="h-3.5 w-3.5 text-gray-500" />
                   </div>
-                  <input 
-                    type="text" 
+                  <input
+                    type="text"
                     value={subSearchQuery}
                     onChange={e => setSubSearchQuery(e.target.value)}
-                    placeholder="Buscar conta..."
+                    placeholder="Buscar conta ou licença..."
                     className="w-full bg-black/20 border border-card-border rounded-lg pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-brand-primary transition-colors"
                   />
                 </div>
               </div>
+
               <div className="flex-1 overflow-y-auto pr-1 custom-scrollbar flex flex-col gap-2">
                 {filteredSubscriptions.length === 0 ? (
-                  <p className="text-[10px] text-gray-500 text-center py-4">Nenhuma conta.</p>
+                  <p className="text-[10px] text-gray-500 text-center py-4">Nenhuma conta ou licença encontrada.</p>
                 ) : (
                   filteredSubscriptions.map(sub => {
                     const isAutoRenew = sub.expiration_date === MAGIC_DATE;
+                    const prod = softwareProducts.find(p => p.id === sub.software_product_id);
+                    const colorOption = PRODUCT_COLOR_OPTIONS.find(c => c.key === (prod?.color_key || "blue")) || PRODUCT_COLOR_OPTIONS[0];
+
                     return (
-                      <div key={sub.id} className="flex flex-col p-2 rounded-lg bg-black/20 hover:bg-[#161e2f]/40 border border-transparent hover:border-card-border transition-colors">
+                      <div key={sub.id} className="flex flex-col p-2.5 rounded-xl bg-black/20 hover:bg-[#161e2f]/40 border border-transparent hover:border-card-border transition-all">
                         <div className="flex items-center justify-between mb-1">
                           <div className="truncate pr-2">
-                            <p className="text-xs font-bold text-gray-300 truncate">{sub.name}</p>
-                            <p className="text-[9px] text-gray-500">{sub.slots_total === 1 ? 'Única' : 'Family (6)'} {sub.package_type ? `• ${sub.package_type}` : ''}</p>
+                            <div className="flex items-center gap-1.5 mb-0.5">
+                              {prod && (
+                                <span className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase ${colorOption.bg} ${colorOption.text}`}>
+                                  {prod.name}
+                                </span>
+                              )}
+                              <span className="text-[9px] text-gray-500 font-mono">
+                                {sub.duration_type === "PERPETUAL" ? "Vitalícia" : sub.duration_type === "NO_EXPIRATION" ? "Sem Vencimento" : isAutoRenew ? "Automática" : sub.expiration_date || "Assinatura"}
+                              </span>
+                            </div>
+                            <p className="text-xs font-bold text-gray-200 truncate">{sub.name}</p>
+                            <p className="text-[10px] text-gray-500 truncate">{sub.account_email || "Sem e-mail"} • {sub.slots_total === 1 ? 'Única (1 vaga)' : `Multi (${sub.slots_total} vagas)`}</p>
                           </div>
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            <button onClick={() => setEditingSub({ ...sub, auto_renew: isAutoRenew })} className="p-1.5 text-gray-500 hover:text-white transition-colors" title="Editar">
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDetailSubscription(sub);
+                                setDetailModalOpen(true);
+                              }}
+                              className="p-1.5 text-gray-400 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+                              title="Ver Detalhes e Campos"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUniversalModalEditData(sub);
+                                setUniversalModalOpen(true);
+                              }}
+                              className="p-1.5 text-gray-400 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+                              title="Editar Licença (Universal)"
+                            >
                               <Edit2 className="h-3.5 w-3.5" />
                             </button>
-                            <button onClick={() => setDeletingSub(sub)} className="p-1.5 text-gray-500 hover:text-red-500 transition-colors" title="Excluir">
+                            <button
+                              type="button"
+                              onClick={() => setDeletingSub(sub)}
+                              className="p-1.5 text-gray-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
+                              title="Excluir"
+                            >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
                         </div>
-                        
-                        {/* Botão de Renovar Rápido ou Cartão */}
-                        {isAutoRenew ? (
+
+                        {/* Botão de Status ou Renovar */}
+                        {sub.duration_type === "PERPETUAL" || sub.duration_type === "NO_EXPIRATION" ? (
+                          <div className="mt-1 flex items-center justify-center gap-1.5 w-full py-1 rounded-md bg-purple-500/10 border border-purple-500/20 text-purple-300 text-[10px] font-bold">
+                            <Shield className="h-3 w-3" />
+                            {sub.duration_type === "PERPETUAL" ? "Licença Vitalícia (Perpetual)" : "Sem Vencimento"}
+                          </div>
+                        ) : isAutoRenew ? (
                           <div className="mt-1 flex items-center justify-center gap-1.5 w-full py-1.5 rounded-md bg-purple-500/10 border border-purple-500/20 text-purple-400 text-[10px] font-bold">
                             <CreditCard className="h-3 w-3" />
-                            Automática
+                            Automática (2099-12-31)
                           </div>
                         ) : (
-                          <button 
+                          <button
                             type="button"
-                            onClick={() => handleRenewSubscription(sub)} 
+                            onClick={() => handleRenewSubscription(sub)}
                             className="mt-1 flex items-center justify-center gap-1.5 w-full py-1.5 rounded-md bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-500 text-[10px] font-bold transition-colors"
                           >
                             <RefreshCcw className="h-3 w-3" />
@@ -774,8 +1076,8 @@ export default function ManagePage() {
                   <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none">
                     <Search className="h-3.5 w-3.5 text-gray-500" />
                   </div>
-                  <input 
-                    type="text" 
+                  <input
+                    type="text"
                     value={empSearchQuery}
                     onChange={e => setEmpSearchQuery(e.target.value)}
                     placeholder="Buscar colaborador..."

@@ -24,8 +24,9 @@ export function DangerZoneButton() {
         setIsOpen(false);
         window.location.href = "/manage";
       }, 2000);
-    } catch (e: any) {
-      setErrorMsg(e.message);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "Falha ao limpar dados.";
+      setErrorMsg(msg);
     } finally {
       setLoading(false);
     }
@@ -79,7 +80,7 @@ export function DangerZoneButton() {
 
             <div className="mb-6">
               <label className="block text-xs font-bold text-gray-400 uppercase tracking-wider mb-2 text-center">
-                Digite "CONFIRMAR" para prosseguir
+                Digite &quot;CONFIRMAR&quot; para prosseguir
               </label>
               <input 
                 type="text" 

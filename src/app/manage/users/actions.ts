@@ -4,10 +4,40 @@ import { createClient } from "@/utils/supabase/server";
 import { createAdminClient } from "@/utils/supabase/admin";
 import { revalidatePath } from "next/cache";
 
-export async function inviteUserAction(email: string, fullName: string, generatePassword: boolean) {
+async function checkSuperAdminAuth() {
   const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { error: "Não autenticado." };
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    return { authorized: false, error: "Usuário não autenticado." };
+  }
+
+  const { data: profile, error: profileError } = await supabase
+    .from("profiles")
+    .select("role, is_active")
+    .eq("id", user.id)
+    .single();
+
+  if (profileError || !profile || profile.is_active === false) {
+    return { authorized: false, error: "Acesso negado: Perfil inativo ou inexistente." };
+  }
+
+  if (profile.role !== "SUPER_ADMIN") {
+    return {
+      authorized: false,
+      error: "Sem permissão para gerenciar administradores. Requer perfil SUPER_ADMIN com conta ativa.",
+    };
+  }
+
+  return { authorized: true, user, profile, supabase };
+}
+
+export async function inviteUserAction(email: string, fullName: string, generatePassword: boolean) {
+  const auth = await checkSuperAdminAuth();
+  if (!auth.authorized) return { error: auth.error };
   
   const adminClient = createAdminClient();
   
@@ -47,17 +77,23 @@ export async function inviteUserAction(email: string, fullName: string, generate
 
 export async function deleteUserAction(targetId: string) {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return { error: "Não autenticado." };
-
-    const { data: currentProfile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
-    if (currentProfile?.role !== 'SUPER_ADMIN') {
-      return { error: "Sem permissão para deletar administradores." };
-    }
+    const auth = await checkSuperAdminAuth();
+    if (!auth.authorized || !auth.user || !auth.supabase) return { error: auth.error };
+    const { user, supabase } = auth;
 
     if (targetId === user.id) {
       return { error: "Você não pode deletar a si mesmo." };
+    }
+
+    // Verificar se é o último SUPER_ADMIN ativo do sistema
+    const { data: activeSuperAdmins } = await supabase
+      .from("profiles")
+      .select("id")
+      .eq("role", "SUPER_ADMIN")
+      .eq("is_active", true);
+
+    if (activeSuperAdmins && activeSuperAdmins.length <= 1 && activeSuperAdmins.some(a => a.id === targetId)) {
+      return { error: "Trava de Segurança: Não é possível remover o único SUPER_ADMIN ativo do sistema." };
     }
 
     const adminClient = createAdminClient();
@@ -76,21 +112,16 @@ export async function deleteUserAction(targetId: string) {
 
     revalidatePath("/manage/users");
     return { success: true };
-  } catch (err: any) {
-    return { error: err.message || "Erro inesperado ao deletar administrador." };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Erro inesperado ao deletar administrador.";
+    return { error: message };
   }
 }
 
 export async function changeUserPasswordAction(targetId: string, newPassword: string, requirePasswordChange: boolean) {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return { error: "Não autenticado." };
-
-    const { data: currentProfile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
-    if (currentProfile?.role !== 'SUPER_ADMIN') {
-      return { error: "Sem permissão para alterar senha de administradores." };
-    }
+    const auth = await checkSuperAdminAuth();
+    if (!auth.authorized) return { error: auth.error };
 
     if (newPassword.length < 6) {
       return { error: "A senha deve ter pelo menos 6 caracteres." };
@@ -121,21 +152,17 @@ export async function changeUserPasswordAction(targetId: string, newPassword: st
 
     revalidatePath("/manage/users");
     return { success: true };
-  } catch (err: any) {
-    return { error: err.message || "Erro inesperado ao alterar senha do usuário." };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Erro inesperado ao alterar senha do usuário.";
+    return { error: message };
   }
 }
 
 export async function changeRoleAction(targetId: string, newRole: string) {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return { error: "Não autenticado." };
-
-    const { data: currentProfile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
-    if (currentProfile?.role !== 'SUPER_ADMIN') {
-      return { error: "Sem permissão para alterar cargo de administradores." };
-    }
+    const auth = await checkSuperAdminAuth();
+    if (!auth.authorized || !auth.supabase) return { error: auth.error };
+    const { supabase } = auth;
 
     const { error } = await supabase.from("profiles").update({ role: newRole }).eq("id", targetId);
     if (error) {
@@ -144,8 +171,93 @@ export async function changeRoleAction(targetId: string, newRole: string) {
 
     revalidatePath("/manage/users");
     return { success: true };
-  } catch (err: any) {
-    return { error: err.message || "Erro inesperado ao alterar cargo." };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Erro inesperado ao alterar cargo.";
+    return { error: message };
+  }
+}
+
+export async function saveUserPermissionsAction(
+  targetProfileId: string,
+  permissions: { permission_key: string; software_product_id: string | null }[]
+) {
+  try {
+    const auth = await checkSuperAdminAuth();
+    if (!auth.authorized || !auth.supabase) return { error: auth.error };
+    const { supabase } = auth;
+
+    // 1. Limpar permissões existentes para este usuário
+    const { error: delError } = await supabase
+      .from("profile_permissions")
+      .delete()
+      .eq("profile_id", targetProfileId);
+
+    if (delError) {
+      return { error: "Falha ao limpar permissões anteriores: " + delError.message };
+    }
+
+    // 2. Inserir novas permissões
+    if (permissions.length > 0) {
+      const toInsert = permissions.map(p => ({
+        profile_id: targetProfileId,
+        permission_key: p.permission_key,
+        software_product_id: p.software_product_id
+      }));
+
+      const { error: insError } = await supabase
+        .from("profile_permissions")
+        .insert(toInsert);
+
+      if (insError) {
+        return { error: "Falha ao salvar permissões: " + insError.message };
+      }
+    }
+
+    revalidatePath("/manage/users");
+    return { success: true };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Erro inesperado ao salvar permissões.";
+    return { error: msg };
+  }
+}
+
+export async function toggleUserActiveStatusAction(targetId: string, newIsActive: boolean) {
+  try {
+    const auth = await checkSuperAdminAuth();
+    if (!auth.authorized || !auth.user || !auth.supabase) return { error: auth.error };
+    const { user, supabase } = auth;
+
+    if (targetId === user.id && !newIsActive) {
+      return { error: "Você não pode desativar seu próprio perfil." };
+    }
+
+    // Verificar se é o último SUPER_ADMIN ativo
+    if (!newIsActive) {
+      const { data: activeSuperAdmins } = await supabase
+        .from("profiles")
+        .select("id")
+        .eq("role", "SUPER_ADMIN")
+        .eq("is_active", true);
+
+      if (activeSuperAdmins && activeSuperAdmins.length <= 1 && activeSuperAdmins.some(a => a.id === targetId)) {
+        return { error: "Trava de Segurança: Não é possível desativar o único SUPER_ADMIN ativo do sistema." };
+      }
+    }
+
+    const { error } = await supabase
+      .from("profiles")
+      .update({ is_active: newIsActive })
+      .eq("id", targetId);
+
+    if (error) {
+      return { error: "Falha ao atualizar status do administrador: " + error.message };
+    }
+
+    revalidatePath("/manage/users");
+    return { success: true };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Erro inesperado ao alterar status do usuário.";
+    return { error: msg };
   }
 }
 

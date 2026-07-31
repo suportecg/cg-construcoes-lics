@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import { createClient } from "@/utils/supabase/client";
 import { CustomSelect } from "@/components/ui/CustomSelect";
 import { 
@@ -24,23 +24,24 @@ import {
   UserCheck,
   Link as LinkIcon,
   ArrowRightLeft,
-  UserX
+  UserX,
 } from "lucide-react";
+import { ConfirmationModal } from "@/components/ui/ConfirmationModal";
 
-const getExpirationStatus = (expDate: Date | null | undefined) => {
+const getExpirationStatus = (expDate: Date | null | undefined, renewalType?: string) => {
+  if (renewalType === 'AUTOMATIC_CARD' || (expDate && !isNaN(expDate.getTime()) && expDate.toISOString().startsWith('2099'))) {
+    return { 
+      color: "text-purple-400", bg: "bg-purple-500/20", border: "border-purple-500/30", 
+      label: "Cartão (Auto)", glow: "border-purple-500/20 shadow-[0_0_20px_-5px_rgba(168,85,247,0.15)]",
+      isAuto: true
+    };
+  }
+
   if (!expDate || isNaN(expDate.getTime())) {
     return { 
       color: "text-red-500", bg: "bg-red-500/20", border: "border-red-500/30", 
       label: "Vencida", glow: "border-red-500/40 shadow-[0_0_20px_-5px_rgba(239,68,68,0.2)]",
       isAuto: false
-    };
-  }
-
-  if (expDate.toISOString().startsWith('2099-12-31')) {
-    return { 
-      color: "text-purple-400", bg: "bg-purple-500/20", border: "border-purple-500/30", 
-      label: "Cartão (Auto)", glow: "border-purple-500/20 shadow-[0_0_20px_-5px_rgba(168,85,247,0.15)]",
-      isAuto: true
     };
   }
 
@@ -85,8 +86,10 @@ const getExpirationStatus = (expDate: Date | null | undefined) => {
   };
 };
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = [], initialFilter }: { subs: any[], assigns: any[], unassignedEmployees?: any[], initialFilter?: string }) {
   const router = useRouter();
+  const pathname = usePathname();
   const [supabase] = useState(() => createClient());
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<string>(initialFilter || "all");
@@ -113,6 +116,8 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
     empId?: string;
     empName?: string;
   }>({ isOpen: false });
+  const [confirmRemoveUserModal, setConfirmRemoveUserModal] = useState(false);
+  const [confirmClearSlotModal, setConfirmClearSlotModal] = useState(false);
 
   const handleDeleteEmployeeClick = (empId: string, empName: string) => {
     setDeleteModal({ isOpen: true, empId, empName });
@@ -200,9 +205,10 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
       setAssignModal({ isOpen: false });
       setSelectedAssignSubId("");
       router.refresh();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      alert(`Erro ao atribuir licença: ${err?.message || "Erro inesperado"}`);
+      const msg = err instanceof Error ? err.message : "Erro inesperado";
+      alert(`Erro ao atribuir licença: ${msg}`);
     } finally {
       setIsAssignSubmitting(false);
     }
@@ -224,7 +230,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
   const selectedAssignSub = subs.find(s => s.id === selectedAssignSubId);
 
   useEffect(() => {
-    setActiveFilter(initialFilter || "all");
+    setTimeout(() => setActiveFilter(initialFilter || "all"), 0);
   }, [initialFilter]);
 
   // Quick Assign Modal State
@@ -291,9 +297,13 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
     }
   };
 
-  const handleRemoveUserFromSlot = async () => {
+  const handleRemoveUserFromSlot = () => {
     if (!quickAssign.assignId || !quickAssign.empId) return;
-    if (!confirm(`Deseja retirar o usuário "${quickAssign.name}" deste slot? A conta Microsoft mantida no slot ficará como "Sem usuário".`)) return;
+    setConfirmRemoveUserModal(true);
+  };
+
+  const executeRemoveUserFromSlot = async () => {
+    if (!quickAssign.assignId || !quickAssign.empId) return;
 
     setIsSubmitting(true);
     try {
@@ -323,30 +333,38 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
         if (assignError) throw assignError;
       }
 
+      setConfirmRemoveUserModal(false);
       setQuickAssign({ ...quickAssign, isOpen: false });
       router.refresh();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      alert(`Erro ao retirar usuário do slot: ${err?.message || "Erro inesperado"}`);
+      const msg = err instanceof Error ? err.message : "Erro inesperado";
+      alert(`Erro ao retirar usuário do slot: ${msg}`);
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleClearSlot = async () => {
+  const handleClearSlot = () => {
     if (!quickAssign.assignId) return;
-    if (!confirm("Deseja limpar este slot completamente? O vínculo e a conta alocada serão removidos desta vaga, deixando-a totalmente livre para novo convite.")) return;
+    setConfirmClearSlotModal(true);
+  };
+
+  const executeClearSlot = async () => {
+    if (!quickAssign.assignId) return;
 
     setIsSubmitting(true);
     try {
       const { error } = await supabase.from("assignments").delete().eq("id", quickAssign.assignId);
       if (error) throw error;
 
+      setConfirmClearSlotModal(false);
       setQuickAssign({ ...quickAssign, isOpen: false });
       router.refresh();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      alert(`Erro ao limpar slot: ${err?.message || "Erro inesperado"}`);
+      const msg = err instanceof Error ? err.message : "Erro inesperado";
+      alert(`Erro ao limpar slot: ${msg}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -382,7 +400,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
 
   const countAuto = subs.filter(sub => sub.expiration_date?.startsWith('2099')).length;
 
-  let filteredSubs = subs.filter(sub => {
+  const filteredSubs = subs.filter(sub => {
     // 1. Filtragem por activeFilter / chips
     if (activeFilter === "vencimento") {
       if (!sub.expiration_date || sub.expiration_date.startsWith('2099')) return false;
@@ -419,6 +437,9 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
       const today = new Date();
       today.setHours(0,0,0,0);
       if (expDate < today && !sub.expiration_date.startsWith('2099')) return false;
+    } else if (activeFilter === "em_uso") {
+      const subAssigns = assigns.filter(a => a.subscription_id === sub.id && a.employees?.name !== 'Sem usuário');
+      if (subAssigns.length === 0) return false;
     }
 
     // 2. Procura no campo de busca
@@ -499,7 +520,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
             value={activeFilter}
             onChange={e => {
               setActiveFilter(e.target.value);
-              router.push(e.target.value === "all" ? "/" : `/?filter=${e.target.value}`, { scroll: false });
+              router.push(e.target.value === "all" ? pathname : `${pathname}?filter=${e.target.value}`, { scroll: false });
             }}
             className="w-full bg-black/20 border border-card-border rounded-xl px-4 py-2 text-sm text-white focus:outline-none focus:border-brand-primary transition-colors appearance-none"
           >
@@ -522,7 +543,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           type="button"
           onClick={() => {
             setActiveFilter("all");
-            router.push("/", { scroll: false });
+            router.push(pathname, { scroll: false });
           }}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
             activeFilter === "all"
@@ -539,7 +560,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
             type="button"
             onClick={() => {
               setActiveFilter("vencidas");
-              router.push("/?filter=vencidas", { scroll: false });
+              router.push(`${pathname}?filter=vencidas`, { scroll: false });
             }}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
               activeFilter === "vencidas"
@@ -558,8 +579,23 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
         <button
           type="button"
           onClick={() => {
+            setActiveFilter("em_uso");
+            router.push(`${pathname}?filter=em_uso`, { scroll: false });
+          }}
+          className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
+            activeFilter === "em_uso"
+              ? "bg-cyan-500/20 text-cyan-400 border-cyan-500/40 shadow-lg shadow-cyan-500/10"
+              : "bg-black/20 text-gray-400 border-card-border hover:text-cyan-400 hover:border-cyan-500/30"
+          }`}
+        >
+          <span>Em Uso</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
             setActiveFilter("vencimento");
-            router.push("/?filter=vencimento", { scroll: false });
+            router.push(`${pathname}?filter=vencimento`, { scroll: false });
           }}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
             activeFilter === "vencimento"
@@ -579,7 +615,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
             type="button"
             onClick={() => {
               setActiveFilter("sem_licenca");
-              router.push("/?filter=sem_licenca", { scroll: false });
+              router.push(`${pathname}?filter=sem_licenca`, { scroll: false });
             }}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
               activeFilter === "sem_licenca"
@@ -599,7 +635,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           type="button"
           onClick={() => {
             setActiveFilter("livres");
-            router.push("/?filter=livres", { scroll: false });
+            router.push(`${pathname}?filter=livres`, { scroll: false });
           }}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
             activeFilter === "livres"
@@ -616,7 +652,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           type="button"
           onClick={() => {
             setActiveFilter("em_dia");
-            router.push("/?filter=em_dia", { scroll: false });
+            router.push(`${pathname}?filter=em_dia`, { scroll: false });
           }}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
             activeFilter === "em_dia"
@@ -633,7 +669,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           type="button"
           onClick={() => {
             setActiveFilter("auto");
-            router.push("/?filter=auto", { scroll: false });
+            router.push(`${pathname}?filter=auto`, { scroll: false });
           }}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border shrink-0 ${
             activeFilter === "auto"
@@ -660,13 +696,14 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
               {activeFilter === "em_dia" && `Assinaturas em dia (${filteredSubs.length})`}
               {activeFilter === "auto" && `Assinaturas com renovação automática (${filteredSubs.length})`}
               {activeFilter === "ativas" && `Somente assinaturas ativas (${filteredSubs.length})`}
+              {activeFilter === "em_uso" && `Assinaturas com licenças em uso (${filteredSubs.length})`}
             </strong>
           </div>
           <button
             type="button"
             onClick={() => {
               setActiveFilter("all");
-              router.push("/", { scroll: false });
+              router.push(pathname, { scroll: false });
             }}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors shrink-0"
           >
@@ -783,7 +820,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           <h3 className="text-lg font-bold text-white">Nenhum resultado</h3>
           <p className="text-sm text-gray-400 mt-2 max-w-md">
             {subs.length === 0 
-              ? "Para começar a controlar suas licenças, cadastre sua primeira conta Microsoft 365 Family no painel de gerenciamento."
+              ? "Para começar a controlar suas licenças, cadastre sua primeira licença no painel de gerenciamento."
               : "Não encontramos nenhuma assinatura ou funcionário com esse termo."}
           </p>
         </div>
@@ -792,7 +829,7 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           {filteredSubs.map((sub) => {
             const subAssigns = assigns.filter(a => a.subscription_id === sub.id);
             const expDate = new Date(sub.expiration_date);
-            const status = getExpirationStatus(expDate);
+            const status = getExpirationStatus(expDate, sub.renewal_type);
 
             // Generate 6 slots array
             const actualSlotsCount = Math.max(sub.slots_total || 6, subAssigns.length);
@@ -948,127 +985,139 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
       )}
 
       {/* Quick Assign Modal */}
-      {quickAssign.isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in zoom-in-95">
-          <div className="bg-[#090d16] border border-card-border rounded-2xl p-6 w-full max-w-md shadow-2xl relative">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                {quickAssign.type === 'view_adm' ? <ShieldCheck className="h-5 w-5 text-brand-primary" /> : <User className="h-5 w-5 text-brand-primary" />} 
-                {quickAssign.type === 'new' ? 'Preencher Vaga Livre' : quickAssign.type === 'view_adm' ? 'Conta ADM da Assinatura' : 'Dados do Slot'}
-              </h3>
-              <button type="button" onClick={() => { setQuickAssign({ ...quickAssign, isOpen: false }); setShowPassword(false); }} className="text-gray-400 hover:text-white transition-colors">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <form onSubmit={handleQuickAssignSubmit} className="flex flex-col gap-4">
-              
-              <div>
-                <label className="block text-xs font-semibold text-gray-300 mb-1">E-mail da Conta (Microsoft 365)</label>
-                <input 
-                  required={quickAssign.type === 'new'} 
-                  type="email" 
-                  value={quickAssign.email} 
-                  onChange={e => setQuickAssign({...quickAssign, email: e.target.value})} 
-                  disabled={quickAssign.type === 'view_adm' || (quickAssign.type === 'edit' && quickAssign.name !== 'Sem usuário')}
-                  className={`w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm ${quickAssign.type === 'view_adm' || (quickAssign.type === 'edit' && quickAssign.name !== 'Sem usuário') ? 'text-gray-500 cursor-not-allowed' : 'text-white focus:border-brand-primary focus:outline-none'}`} 
-                />
-              </div>
+      {quickAssign.isOpen && (() => {
+        const activeSub = subs.find(s => s.id === quickAssign.subId) || subs.find(s => s.name === quickAssign.subName);
+        const isM365 = !activeSub?.software_product || activeSub.software_product.slug === 'microsoft-365' || activeSub.name?.toLowerCase().includes('m365') || activeSub.name?.toLowerCase().includes('office');
+        const softwareName = activeSub?.software_product?.name || (isM365 ? 'Microsoft 365' : 'Software');
 
-              <div>
-                <label className="block text-xs font-semibold text-gray-300 mb-1">Senha da Conta Office</label>
-                <div className="relative">
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in zoom-in-95">
+            <div className="bg-[#090d16] border border-card-border rounded-2xl p-6 w-full max-w-md shadow-2xl relative">
+              <div className="flex justify-between items-center mb-4">
+                <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                  {quickAssign.type === 'view_adm' ? <ShieldCheck className="h-5 w-5 text-brand-primary" /> : <User className="h-5 w-5 text-brand-primary" />} 
+                  {quickAssign.type === 'new' ? 'Preencher Vaga Livre' : quickAssign.type === 'view_adm' ? 'Conta ADM da Assinatura' : 'Dados do Slot'}
+                </h3>
+                <button type="button" onClick={() => { setQuickAssign({ ...quickAssign, isOpen: false }); setShowPassword(false); }} className="text-gray-400 hover:text-white transition-colors">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <form onSubmit={handleQuickAssignSubmit} className="flex flex-col gap-4">
+                
+                <div>
+                  <label className="block text-xs font-semibold text-gray-300 mb-1">
+                    {isM365 ? "E-mail da Conta (Microsoft 365)" : `E-mail da Conta (${softwareName})`}
+                  </label>
                   <input 
-                    type={showPassword ? "text" : "password"} 
-                    value={quickAssign.password || ''} 
-                    onChange={e => setQuickAssign({...quickAssign, password: e.target.value})} 
-                    placeholder="Sem senha salva"
-                    className="w-full rounded-xl border border-card-border bg-[#161e2f] pl-4 pr-10 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none" 
+                    required={quickAssign.type === 'new'} 
+                    type="email" 
+                    value={quickAssign.email} 
+                    onChange={e => setQuickAssign({...quickAssign, email: e.target.value})} 
+                    disabled={quickAssign.type === 'view_adm' || (quickAssign.type === 'edit' && quickAssign.name !== 'Sem usuário')}
+                    className={`w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm ${quickAssign.type === 'view_adm' || (quickAssign.type === 'edit' && quickAssign.name !== 'Sem usuário') ? 'text-gray-500 cursor-not-allowed' : 'text-white focus:border-brand-primary focus:outline-none'}`} 
                   />
-                  <button 
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white"
-                  >
-                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
                 </div>
-                <p className="text-[10px] text-gray-500 mt-1">Preencha caso deseje armazenar a senha da conta Microsoft.</p>
-              </div>
 
-              {quickAssign.type !== 'view_adm' && (
-                <>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-300 mb-1">Nome do Colaborador</label>
-                    <input required type="text" value={quickAssign.name} onChange={e => setQuickAssign({...quickAssign, name: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none" />
+                <div>
+                  <label className="block text-xs font-semibold text-gray-300 mb-1">
+                    {isM365 ? "Senha da Conta Office" : "Senha da Conta"}
+                  </label>
+                  <div className="relative">
+                    <input 
+                      type={showPassword ? "text" : "password"} 
+                      value={quickAssign.password || ''} 
+                      onChange={e => setQuickAssign({...quickAssign, password: e.target.value})} 
+                      placeholder="Sem senha salva"
+                      className="w-full rounded-xl border border-card-border bg-[#161e2f] pl-4 pr-10 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none" 
+                    />
+                    <button 
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-300 mb-1">E-mail Corporativo (Opcional)</label>
-                    <input type="email" value={quickAssign.corporate_email} onChange={e => setQuickAssign({...quickAssign, corporate_email: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-300 mb-1">Setor / Departamento</label>
-                    <input type="text" value={quickAssign.department} onChange={e => setQuickAssign({...quickAssign, department: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none" />
-                  </div>
-                </>
-              )}
+                  <p className="text-[10px] text-gray-500 mt-1">
+                    {isM365 ? "Preencha caso deseje armazenar a senha da conta Microsoft." : `Preencha caso deseje armazenar a senha da conta (${softwareName}).`}
+                  </p>
+                </div>
 
-              <button disabled={isSubmitting} type="submit" className="mt-2 py-2.5 rounded-xl bg-brand-primary hover:bg-brand-primary-hover text-white font-bold text-sm transition-all shadow-lg shadow-brand-primary/20 flex items-center justify-center gap-2 disabled:opacity-50">
-                <Save className="h-4 w-4" /> Salvar Informações
-              </button>
+                {quickAssign.type !== 'view_adm' && (
+                  <>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-300 mb-1">Nome do Colaborador</label>
+                      <input required type="text" value={quickAssign.name} onChange={e => setQuickAssign({...quickAssign, name: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none" />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-300 mb-1">E-mail Corporativo (Opcional)</label>
+                      <input type="email" value={quickAssign.corporate_email} onChange={e => setQuickAssign({...quickAssign, corporate_email: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none" />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-300 mb-1">Setor / Departamento</label>
+                      <input type="text" value={quickAssign.department} onChange={e => setQuickAssign({...quickAssign, department: e.target.value})} className="w-full rounded-xl border border-card-border bg-[#161e2f] px-4 py-2.5 text-sm text-white focus:border-brand-primary focus:outline-none" />
+                    </div>
+                  </>
+                )}
 
-              {quickAssign.type === 'edit' && quickAssign.name !== 'Sem usuário' && (
-                <button
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={handleRemoveUserFromSlot}
-                  className="py-2.5 rounded-xl bg-yellow-500/20 hover:bg-yellow-500/30 border border-yellow-500/40 text-yellow-300 font-bold text-sm transition-all flex items-center justify-center gap-2"
-                  title="Retira o colaborador da vaga mas mantém o e-mail e senha da conta Microsoft salvos na assinatura como 'Sem usuário'"
-                >
-                  <UserMinus className="h-4 w-4" /> Retirar Usuário do Slot (Deixar &quot;Sem usuário&quot;)
+                <button disabled={isSubmitting} type="submit" className="mt-2 py-2.5 rounded-xl bg-brand-primary hover:bg-brand-primary-hover text-white font-bold text-sm transition-all shadow-lg shadow-brand-primary/20 flex items-center justify-center gap-2 disabled:opacity-50">
+                  <Save className="h-4 w-4" /> Salvar Informações
                 </button>
-              )}
 
-              {quickAssign.type === 'edit' && (
-                <button
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={handleClearSlot}
-                  className="py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 font-bold text-sm transition-all flex items-center justify-center gap-2"
-                  title="Remove o vínculo e libera a vaga totalmente para um novo convite"
-                >
-                  <UserX className="h-4 w-4" /> Limpar Slot (Remover da Assinatura)
-                </button>
-              )}
+                {quickAssign.type === 'edit' && quickAssign.name !== 'Sem usuário' && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={handleRemoveUserFromSlot}
+                    className="py-2.5 rounded-xl bg-yellow-500/20 hover:bg-yellow-500/30 border border-yellow-500/40 text-yellow-300 font-bold text-sm transition-all flex items-center justify-center gap-2"
+                    title="Retira o colaborador da vaga mas mantém o e-mail e senha salvos na assinatura como 'Sem usuário'"
+                  >
+                    <UserMinus className="h-4 w-4" /> Retirar Usuário do Slot (Deixar &quot;Sem usuário&quot;)
+                  </button>
+                )}
 
-              {quickAssign.type === 'edit' && quickAssign.empId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const empId = quickAssign.empId!;
-                    const currentAssignId = quickAssign.assignId;
-                    const currentSubName = quickAssign.subName;
-                    setQuickAssign({ ...quickAssign, isOpen: false });
-                    handleOpenAssignModal(
-                      {
-                        id: empId,
-                        name: quickAssign.name,
-                        email: quickAssign.email,
-                        corporate_email: quickAssign.corporate_email,
-                        department: quickAssign.department
-                      },
-                      currentAssignId,
-                      currentSubName
-                    );
-                  }}
-                  className="py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-300 font-bold text-sm transition-all flex items-center justify-center gap-2"
-                >
-                  <ArrowRightLeft className="h-4 w-4" /> Transferir para Outra Assinatura / Family
-                </button>
-              )}
-            </form>
+                {quickAssign.type === 'edit' && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={handleClearSlot}
+                    className="py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 font-bold text-sm transition-all flex items-center justify-center gap-2"
+                    title="Remove o vínculo e libera a vaga totalmente para um novo convite"
+                  >
+                    <UserX className="h-4 w-4" /> Limpar Slot (Remover da Assinatura)
+                  </button>
+                )}
+
+                {quickAssign.type === 'edit' && quickAssign.empId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const empId = quickAssign.empId!;
+                      const currentAssignId = quickAssign.assignId;
+                      const currentSubName = quickAssign.subName;
+                      setQuickAssign({ ...quickAssign, isOpen: false });
+                      handleOpenAssignModal(
+                        {
+                          id: empId,
+                          name: quickAssign.name,
+                          email: quickAssign.email,
+                          corporate_email: quickAssign.corporate_email,
+                          department: quickAssign.department
+                        },
+                        currentAssignId,
+                        currentSubName
+                      );
+                    }}
+                    className="py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-300 font-bold text-sm transition-all flex items-center justify-center gap-2"
+                  >
+                    <ArrowRightLeft className="h-4 w-4" /> Transferir para Outra Assinatura / Family
+                  </button>
+                )}
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Pop-up Customizado de Confirmação de Exclusão de Colaborador */}
       {deleteModal.isOpen && deleteModal.empId && (
@@ -1184,7 +1233,8 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
               {/* Card Resumo da Assinatura Selecionada */}
               {selectedAssignSub && (() => {
                 const subStatus = getExpirationStatus(
-                  selectedAssignSub.expiration_date ? new Date(selectedAssignSub.expiration_date) : null
+                  selectedAssignSub.expiration_date ? new Date(selectedAssignSub.expiration_date) : null,
+                  selectedAssignSub.renewal_type
                 );
                 const subAssigns = assigns.filter(a => a.subscription_id === selectedAssignSub.id);
                 const subSemUsuarioCount = subAssigns.filter(a => a.employees?.name === "Sem usuário").length;
@@ -1270,6 +1320,44 @@ export function FilteredSubscriptionList({ subs, assigns, unassignedEmployees = 
           </div>
         </div>
       )}
+
+      {/* Modal para Retirar Usuário do Slot */}
+      <ConfirmationModal
+        isOpen={confirmRemoveUserModal}
+        onClose={() => setConfirmRemoveUserModal(false)}
+        onConfirm={executeRemoveUserFromSlot}
+        title="Retirar usuário do slot"
+        description={
+          <>
+            Deseja retirar o usuário <strong className="text-white">&quot;{quickAssign.name}&quot;</strong> deste slot?
+            <br />
+            A conta mantida no slot ficará como <strong>&quot;Sem usuário&quot;</strong>.
+          </>
+        }
+        confirmText="Retirar Usuário"
+        cancelText="Cancelar"
+        variant="warning"
+        isLoading={isSubmitting}
+      />
+
+      {/* Modal para Limpar Slot Completamente */}
+      <ConfirmationModal
+        isOpen={confirmClearSlotModal}
+        onClose={() => setConfirmClearSlotModal(false)}
+        onConfirm={executeClearSlot}
+        title="Limpar slot completamente"
+        description={
+          <>
+            Deseja limpar este slot completamente?
+            <br />
+            O vínculo e a conta alocada serão removidos desta vaga, deixando-a totalmente livre para novo convite.
+          </>
+        }
+        confirmText="Limpar Vaga"
+        cancelText="Cancelar"
+        variant="danger"
+        isLoading={isSubmitting}
+      />
     </div>
   );
 }
