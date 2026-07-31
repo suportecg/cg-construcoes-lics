@@ -18,6 +18,7 @@ import {
 import Link from "next/link";
 import { FilteredSubscriptionList } from "@/components/dashboard/FilteredSubscriptionList";
 import { DashboardAlerts } from "@/components/dashboard/DashboardAlerts";
+import { WorkspaceSummaryCards } from "@/components/workspace/WorkspaceSummaryCards";
 
 export default async function WorkspaceDashboardPage({
   params,
@@ -160,101 +161,17 @@ export default async function WorkspaceDashboardPage({
       />
 
       {/* Grid de 4 KPIs à moda antiga (Pacotes e Ativações) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Card 1: Pacotes Ativos */}
-        <div className="glass-card rounded-2xl p-5 border border-card-border hover:border-brand-primary/40 transition-all">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">
-              PACOTES ATIVOS
-            </span>
-            <div className="h-9 w-9 rounded-xl bg-brand-primary/10 border border-brand-primary/20 text-brand-primary flex items-center justify-center">
-              <KeyRound className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="text-2xl font-extrabold text-white">
-            {totalSubsCount}
-          </div>
-          <div className="text-xs text-gray-400 mt-1 flex items-center gap-1.5">
-            <span className="text-brand-primary font-semibold">
-              Contas {product.name}
-            </span>
-          </div>
-        </div>
-
-        {/* Card 2: Ativações Totais */}
-        <div className="glass-card rounded-2xl p-5 border border-card-border hover:border-blue-500/40 transition-all">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">
-              ATIVAÇÕES TOTAIS
-            </span>
-            <div className="h-9 w-9 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center">
-              <Users className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="text-2xl font-extrabold text-white">
-            {totalCapacity}
-          </div>
-          <div className="text-xs text-gray-400 mt-1 flex items-center gap-1.5">
-            <span>Capacidade Total{isMultiSlot ? " (x6)" : ""}</span>
-          </div>
-        </div>
-
-        {/* Card 3: Ativações Realizadas */}
-        <div className="glass-card rounded-2xl p-5 border border-card-border hover:border-emerald-500/40 transition-all">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">
-              ATIVAÇÕES REALIZADAS
-            </span>
-            <div className="h-9 w-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center">
-              <CheckCircle2 className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="text-2xl font-extrabold text-white">
-            {assignedCount}
-          </div>
-          <div className="text-xs text-gray-400 mt-1 flex items-center gap-1.5">
-            <span className="text-emerald-400 font-semibold">
-              Colaboradores com acesso
-            </span>
-          </div>
-        </div>
-
-        {/* Card 4: Ativações Livres (Clicável para filtrar) */}
-        <Link
-          href={filter === "livres" ? `/software/${product.slug}` : `/software/${product.slug}?filter=livres`}
-          scroll={false}
-          className={`glass-card rounded-2xl p-5 border cursor-pointer transition-all hover:scale-[1.02] ${
-            filter === "livres"
-              ? "border-cyan-500/50 bg-cyan-500/5"
-              : "border-card-border hover:border-cyan-500/40"
-          }`}
-        >
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">
-                ATIVAÇÕES LIVRES
-              </span>
-              {filter === "livres" && <span className="text-[9px] uppercase font-bold bg-cyan-500/20 text-cyan-400 px-1.5 py-0.5 rounded">Filtro Ativo</span>}
-            </div>
-            <div className="h-9 w-9 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 flex items-center justify-center">
-              <Users className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="text-2xl font-extrabold text-white">
-            {freeCapacity}
-          </div>
-          <div className="text-xs text-gray-400 mt-1 flex flex-col gap-0.5">
-            <span className="text-blue-400 font-semibold">
-              • {freeCapacity - semUsuarioCount} livres para convite
-            </span>
-            {semUsuarioCount > 0 && (
-              <span className="text-amber-400 font-semibold">
-                • {semUsuarioCount} sem usuário atribuído
-              </span>
-            )}
-          </div>
-        </Link>
-      </div>
+      {/* Grid de 4 KPIs com suporte a Drag & Drop e Títulos Editáveis */}
+      <WorkspaceSummaryCards
+        product={product}
+        totalSubsCount={totalSubsCount}
+        totalCapacity={totalCapacity}
+        assignedCount={assignedCount}
+        freeCapacity={freeCapacity}
+        semUsuarioCount={semUsuarioCount}
+        isMultiSlot={isMultiSlot}
+        filter={filter}
+      />
 
       {/* Lista Completa de Licenças e Slots (Restaurada idêntica à original) */}
       <div className="pt-4 border-t border-card-border/40">

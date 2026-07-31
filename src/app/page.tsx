@@ -223,7 +223,7 @@ export default async function Dashboard(props: Props) {
       </div>
 
       {/* 5. LISTA DETALHADA DE ASSINATURAS E SLOTS (FILTRADA DIRETO NA PÁGINA) */}
-      <div className="pt-4 border-t border-card-border/40">
+      <div id="lista-assinaturas" className="pt-4 border-t border-card-border/40 scroll-mt-24">
         <div className="mb-4">
           <h2 className="text-xl font-bold text-white tracking-tight">
             Assinaturas & Vagas da Empresa

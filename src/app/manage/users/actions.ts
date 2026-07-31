@@ -4,10 +4,40 @@ import { createClient } from "@/utils/supabase/server";
 import { createAdminClient } from "@/utils/supabase/admin";
 import { revalidatePath } from "next/cache";
 
-export async function inviteUserAction(email: string, fullName: string, generatePassword: boolean) {
+async function checkSuperAdminAuth() {
   const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { error: "Não autenticado." };
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    return { authorized: false, error: "Usuário não autenticado." };
+  }
+
+  const { data: profile, error: profileError } = await supabase
+    .from("profiles")
+    .select("role, is_active")
+    .eq("id", user.id)
+    .single();
+
+  if (profileError || !profile || profile.is_active === false) {
+    return { authorized: false, error: "Acesso negado: Perfil inativo ou inexistente." };
+  }
+
+  if (profile.role !== "SUPER_ADMIN") {
+    return {
+      authorized: false,
+      error: "Sem permissão para gerenciar administradores. Requer perfil SUPER_ADMIN com conta ativa.",
+    };
+  }
+
+  return { authorized: true, user, profile, supabase };
+}
+
+export async function inviteUserAction(email: string, fullName: string, generatePassword: boolean) {
+  const auth = await checkSuperAdminAuth();
+  if (!auth.authorized) return { error: auth.error };
   
   const adminClient = createAdminClient();
   
@@ -47,14 +77,9 @@ export async function inviteUserAction(email: string, fullName: string, generate
 
 export async function deleteUserAction(targetId: string) {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return { error: "Não autenticado." };
-
-    const { data: currentProfile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
-    if (currentProfile?.role !== 'SUPER_ADMIN') {
-      return { error: "Sem permissão para deletar administradores." };
-    }
+    const auth = await checkSuperAdminAuth();
+    if (!auth.authorized || !auth.user || !auth.supabase) return { error: auth.error };
+    const { user, supabase } = auth;
 
     if (targetId === user.id) {
       return { error: "Você não pode deletar a si mesmo." };
@@ -95,14 +120,8 @@ export async function deleteUserAction(targetId: string) {
 
 export async function changeUserPasswordAction(targetId: string, newPassword: string, requirePasswordChange: boolean) {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return { error: "Não autenticado." };
-
-    const { data: currentProfile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
-    if (currentProfile?.role !== 'SUPER_ADMIN') {
-      return { error: "Sem permissão para alterar senha de administradores." };
-    }
+    const auth = await checkSuperAdminAuth();
+    if (!auth.authorized) return { error: auth.error };
 
     if (newPassword.length < 6) {
       return { error: "A senha deve ter pelo menos 6 caracteres." };
@@ -141,14 +160,9 @@ export async function changeUserPasswordAction(targetId: string, newPassword: st
 
 export async function changeRoleAction(targetId: string, newRole: string) {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return { error: "Não autenticado." };
-
-    const { data: currentProfile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
-    if (currentProfile?.role !== 'SUPER_ADMIN') {
-      return { error: "Sem permissão para alterar cargo de administradores." };
-    }
+    const auth = await checkSuperAdminAuth();
+    if (!auth.authorized || !auth.supabase) return { error: auth.error };
+    const { supabase } = auth;
 
     const { error } = await supabase.from("profiles").update({ role: newRole }).eq("id", targetId);
     if (error) {
@@ -168,19 +182,9 @@ export async function saveUserPermissionsAction(
   permissions: { permission_key: string; software_product_id: string | null }[]
 ) {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return { error: "Não autenticado." };
-
-    const { data: currentProfile } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
-
-    if (currentProfile?.role !== "SUPER_ADMIN") {
-      return { error: "Apenas SUPER_ADMIN pode gerenciar permissões granulares." };
-    }
+    const auth = await checkSuperAdminAuth();
+    if (!auth.authorized || !auth.supabase) return { error: auth.error };
+    const { supabase } = auth;
 
     // 1. Limpar permissões existentes para este usuário
     const { error: delError } = await supabase
@@ -219,19 +223,9 @@ export async function saveUserPermissionsAction(
 
 export async function toggleUserActiveStatusAction(targetId: string, newIsActive: boolean) {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return { error: "Não autenticado." };
-
-    const { data: currentProfile } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
-
-    if (currentProfile?.role !== "SUPER_ADMIN") {
-      return { error: "Apenas SUPER_ADMIN pode alterar o status de ativação de administradores." };
-    }
+    const auth = await checkSuperAdminAuth();
+    if (!auth.authorized || !auth.user || !auth.supabase) return { error: auth.error };
+    const { user, supabase } = auth;
 
     if (targetId === user.id && !newIsActive) {
       return { error: "Você não pode desativar seu próprio perfil." };

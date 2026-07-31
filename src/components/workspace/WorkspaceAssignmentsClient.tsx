@@ -40,34 +40,36 @@ export function WorkspaceAssignmentsClient({
 
   const fetchData = useCallback(async () => {
     setLoading(true);
-    const [subsRes, assignsRes, empsRes] = await Promise.all([
-      supabase
-        .from("subscriptions")
-        .select("*")
-        .eq("software_product_id", product.id)
-        .order("name", { ascending: true }),
-      supabase
-        .from("assignments")
-        .select("*, employees(name, email, department)")
-        .in(
-          "subscription_id",
-          (
-            await supabase
-              .from("subscriptions")
-              .select("id")
-              .eq("software_product_id", product.id)
-          ).data?.map(s => s.id) || []
-        ),
-      supabase
-        .from("employees")
-        .select("id, name, email, department")
-        .order("name", { ascending: true })
-    ]);
+    try {
+      const [subsRes, assignsRes, empsRes] = await Promise.all([
+        supabase
+          .from("subscriptions")
+          .select("*")
+          .eq("software_product_id", product.id)
+          .order("name", { ascending: true }),
+        supabase
+          .from("assignments")
+          .select("*, employees(name, email, department)"),
+        supabase
+          .from("employees")
+          .select("id, name, email, department")
+          .order("name", { ascending: true })
+      ]);
 
-    setSubscriptions((subsRes.data || []) as DetailSubscription[]);
-    setAssignments((assignsRes.data || []) as DetailAssignment[]);
-    setEmployees(empsRes.data || []);
-    setLoading(false);
+      const allSubs = (subsRes.data || []) as DetailSubscription[];
+      const subIds = new Set(allSubs.map(s => s.id));
+      const filteredAssigns = ((assignsRes.data || []) as DetailAssignment[]).filter(
+        a => !!a.subscription_id && subIds.has(a.subscription_id)
+      );
+
+      setSubscriptions(allSubs);
+      setAssignments(filteredAssigns);
+      setEmployees(empsRes.data || []);
+    } catch (error) {
+      console.error("Erro ao carregar dados de atribuições:", error);
+    } finally {
+      setLoading(false);
+    }
   }, [supabase, product.id]);
 
   useEffect(() => {

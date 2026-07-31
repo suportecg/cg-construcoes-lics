@@ -34,12 +34,12 @@ async function checkAdminAuth() {
 
   const { data: profile, error: profileError } = await supabase
     .from("profiles")
-    .select("role, full_name")
+    .select("role, full_name, is_active")
     .eq("id", user.id)
     .single();
 
-  if (profileError || !profile) {
-    return { authorized: false, error: "Perfil de usuário não encontrado." };
+  if (profileError || !profile || profile.is_active === false) {
+    return { authorized: false, error: "Acesso negado: Perfil inativo ou inexistente." };
   }
 
   if (profile.role !== "ADMIN" && profile.role !== "SUPER_ADMIN") {
@@ -138,9 +138,9 @@ export async function saveUniversalLicenseAction(
   }
 
   // Tratar datas conforme renewal_type e duration_type
-  let finalExpirationDate: string | null = payload.expiration_date || null;
+  let finalExpirationDate: string = payload.expiration_date || MAGIC_DATE;
   if (payload.duration_type === "PERPETUAL" || payload.duration_type === "NO_EXPIRATION") {
-    finalExpirationDate = null;
+    finalExpirationDate = MAGIC_DATE;
   } else if (payload.renewal_type === "AUTOMATIC_CARD") {
     // Preservação da regra histórica 2099 para renovação por cartão
     finalExpirationDate = payload.expiration_date && payload.expiration_date.startsWith("2099")
@@ -215,14 +215,18 @@ export async function saveUniversalLicenseAction(
       metadata: mergedMetadata,
     };
 
-    if (payload.account_email !== undefined) updateData.account_email = payload.account_email;
+    if (payload.account_email !== undefined) {
+      updateData.account_email = payload.account_email || `licenca.${Date.now()}@licencecontrol.local`;
+    }
     if (payload.account_password !== undefined && payload.account_password.trim() !== "") {
       updateData.account_password = payload.account_password;
     }
     if (finalExpirationDate !== undefined) updateData.expiration_date = finalExpirationDate;
     if (payload.activation_date !== undefined) updateData.activation_date = payload.activation_date || null;
     if (payload.package_type !== undefined) updateData.package_type = payload.package_type || null;
-    if (payload.purchase_date !== undefined) updateData.purchase_date = payload.purchase_date || null;
+    if (payload.purchase_date !== undefined) {
+      updateData.purchase_date = payload.purchase_date || currentSub.purchase_date || new Date().toISOString().split("T")[0];
+    }
     if (payload.billing_cycle !== undefined) {
       updateData.billing_cycle = normalizeBillingCycle(payload.billing_cycle);
     }
@@ -258,13 +262,13 @@ export async function saveUniversalLicenseAction(
     const insertData: Record<string, unknown> = {
       name: nameClean,
       software_product_id: payload.software_product_id,
-      account_email: payload.account_email || null,
+      account_email: payload.account_email || `licenca.${Date.now()}@licencecontrol.local`,
       account_password: payload.account_password || null,
       slots_total: slotsTotal,
       expiration_date: finalExpirationDate,
       activation_date: payload.activation_date || null,
       package_type: payload.package_type || null,
-      purchase_date: payload.purchase_date || null,
+      purchase_date: payload.purchase_date || new Date().toISOString().split("T")[0],
       duration_type: payload.duration_type,
       renewal_type: payload.renewal_type,
       billing_cycle: normalizeBillingCycle(payload.billing_cycle),

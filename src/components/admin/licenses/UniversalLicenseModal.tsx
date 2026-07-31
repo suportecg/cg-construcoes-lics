@@ -19,6 +19,8 @@ import {
   DollarSign,
   Key,
   Layers,
+  Edit2,
+  Check,
 } from "lucide-react";
 import {
   SoftwareProduct,
@@ -82,6 +84,37 @@ export function UniversalLicenseModal({
   const [durationType, setDurationType] = useState<DurationType>("SUBSCRIPTION");
   const [expirationDate, setExpirationDate] = useState("");
   const [serialNumber, setSerialNumber] = useState("");
+  const [serialLabel, setSerialLabel] = useState<string>("Número de Série / Serial");
+  const [isEditingSerialLabel, setIsEditingSerialLabel] = useState<boolean>(false);
+  const [tempSerialLabel, setTempSerialLabel] = useState<string>("");
+
+  useEffect(() => {
+    if (selectedProductId) {
+      const timer = setTimeout(() => {
+        try {
+          const saved = localStorage.getItem(`licencecontrol_serial_label_${selectedProductId}`);
+          if (saved) setSerialLabel(saved);
+          else setSerialLabel("Número de Série / Serial");
+        } catch (e) {
+          console.error(e);
+        }
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [selectedProductId]);
+
+  const handleSaveSerialLabel = () => {
+    const trimmed = tempSerialLabel.trim() || "Número de Série / Serial";
+    setSerialLabel(trimmed);
+    if (selectedProductId) {
+      try {
+        localStorage.setItem(`licencecontrol_serial_label_${selectedProductId}`, trimmed);
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    setIsEditingSerialLabel(false);
+  };
 
   // Renovação & Financeiro
   const [renewalType, setRenewalType] = useState<RenewalType>("MANUAL");
@@ -522,9 +555,51 @@ export function UniversalLicenseModal({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-300 mb-1.5">
-                  Número de Série / Serial
-                </label>
+                <div className="flex items-center gap-1.5 mb-1.5 group/serial">
+                  {isEditingSerialLabel ? (
+                    <div className="flex items-center gap-1 bg-black/60 border border-brand-primary rounded-lg px-2 py-0.5">
+                      <input
+                        type="text"
+                        value={tempSerialLabel}
+                        onChange={(e) => setTempSerialLabel(e.target.value)}
+                        autoFocus
+                        className="bg-transparent text-xs font-bold text-white outline-none w-40"
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") setIsEditingSerialLabel(false);
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleSaveSerialLabel();
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveSerialLabel}
+                        className="text-emerald-400 hover:text-emerald-300 p-0.5"
+                        title="Salvar nome"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <label className="block text-xs font-semibold text-gray-300">
+                        {serialLabel}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTempSerialLabel(serialLabel);
+                          setIsEditingSerialLabel(true);
+                        }}
+                        className="opacity-0 group-hover/serial:opacity-100 transition-opacity p-0.5 hover:bg-white/10 rounded text-gray-400 hover:text-white"
+                        title="Renomear título deste campo (ex: Código BKP)"
+                      >
+                        <Edit2 className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
+                </div>
                 <input
                   type="text"
                   value={serialNumber}

@@ -62,8 +62,8 @@ export default function Header() {
     router.refresh();
   };
 
-  // Não renderizar Header na página de Login
-  if (pathname === "/login") return null;
+  // Não renderizar Header na página de Login ou Rotas de Autenticação
+  if (pathname.startsWith("/login") || pathname.startsWith("/auth")) return null;
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-card-border/80 bg-[#090d16]/85 backdrop-blur-xl shadow-lg">

@@ -56,6 +56,19 @@ export async function POST(req: Request) {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return NextResponse.json({ error: 'Não autenticado' }, { status: 401 });
 
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role, is_active')
+      .eq('id', user.id)
+      .single();
+
+    if (!profile || profile.is_active === false) {
+      return NextResponse.json(
+        { error: 'Acesso negado: Perfil de usuário inativo ou inexistente.' },
+        { status: 403 }
+      );
+    }
+
     const { rows: originalRows, mapping, mode, scope = 'SOFTWARE', softwareProductId } = await req.json();
 
     if (!Array.isArray(originalRows) || !mapping) {
@@ -96,8 +109,7 @@ export async function POST(req: Request) {
     // 3. Gerenciar modo replace_all segundo o escopo
     if (mode === 'replace_all') {
       if (scope === 'GLOBAL') {
-        const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
-        if (profile?.role !== 'SUPER_ADMIN') {
+        if (profile.role !== 'SUPER_ADMIN') {
           return NextResponse.json({ error: 'Apenas SUPER_ADMIN pode substituir todos os dados globais do sistema.' }, { status: 403 });
         }
         await supabase.from('assignments').delete().neq('id', '00000000-0000-0000-0000-000000000000');
@@ -400,7 +412,7 @@ export async function POST(req: Request) {
           await supabase.from('subscriptions').update({
             name: licName,
             slots_total: slotsNum,
-            expiration_date: (durationType === 'PERPETUAL' || durationType === 'NO_EXPIRATION') ? null : (expDate || defaultExpiration),
+            expiration_date: (durationType === 'PERPETUAL' || durationType === 'NO_EXPIRATION') ? '2099-12-31' : (expDate || defaultExpiration),
             activation_date: actDate || null,
             package_type: data.package_type || data.pacote || null,
             duration_type: durationType,
@@ -422,7 +434,7 @@ export async function POST(req: Request) {
           account_email: cleanEmail || `licenca.${Date.now()}.${i}@licencecontrol.local`,
           account_password: data.account_password || data.senha || null,
           slots_total: slotsNum,
-          expiration_date: (durationType === 'PERPETUAL' || durationType === 'NO_EXPIRATION') ? null : (expDate || defaultExpiration),
+          expiration_date: (durationType === 'PERPETUAL' || durationType === 'NO_EXPIRATION') ? '2099-12-31' : (expDate || defaultExpiration),
           purchase_date: new Date().toISOString().split('T')[0],
           activation_date: actDate || null,
           package_type: data.package_type || data.pacote || null,

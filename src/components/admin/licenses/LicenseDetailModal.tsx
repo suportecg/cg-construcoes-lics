@@ -83,6 +83,16 @@ export function LicenseDetailModal({
 }: LicenseDetailModalProps) {
   const [showPassword, setShowPassword] = useState(false);
 
+  const formatPtBrDate = (dateStr?: string | null) => {
+    if (!dateStr) return "Não definido";
+    if (dateStr.startsWith("2099")) return "Automático (Cartão)";
+    if (/^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
+      const [year, month, day] = dateStr.split("T")[0].split("-");
+      return `${day}/${month}/${year}`;
+    }
+    return dateStr;
+  };
+
   if (!isOpen || !subscription) return null;
 
   const activeProduct = softwareProduct || product || null;
@@ -201,7 +211,7 @@ export function LicenseDetailModal({
                   ? "—"
                   : subscription.expiration_date?.startsWith("2099")
                   ? "Automático (Cartão)"
-                  : subscription.expiration_date || "Não definido"}
+                  : formatPtBrDate(subscription.expiration_date)}
               </p>
             </div>
 
@@ -284,7 +294,7 @@ export function LicenseDetailModal({
                       </span>
                       <span className="text-xs font-semibold text-white mt-0.5">
                         {val !== undefined && val !== null && val !== ""
-                          ? String(val)
+                          ? (/^\d{4}-\d{2}-\d{2}/.test(String(val)) ? formatPtBrDate(String(val)) : String(val))
                           : "Não preenchido"}
                       </span>
                     </div>

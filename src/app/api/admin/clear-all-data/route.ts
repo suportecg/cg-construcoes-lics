@@ -7,9 +7,9 @@ export async function DELETE(req: Request) {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return NextResponse.json({ error: 'Não autenticado' }, { status: 401 });
 
-    const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
-    if (profile?.role !== 'SUPER_ADMIN') {
-      return NextResponse.json({ error: 'Apenas SUPER_ADMIN pode limpar a base de dados.' }, { status: 403 });
+    const { data: profile } = await supabase.from("profiles").select("role, is_active").eq("id", user.id).single();
+    if (!profile || profile.is_active === false || profile.role !== 'SUPER_ADMIN') {
+      return NextResponse.json({ error: 'Apenas SUPER_ADMIN com conta ativa pode limpar a base de dados.' }, { status: 403 });
     }
 
     // IMPORTANTE: Limpeza seletiva da base de dados operacionais

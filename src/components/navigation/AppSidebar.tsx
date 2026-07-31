@@ -263,7 +263,7 @@ export function AppSidebar() {
     }
   };
 
-  if (pathname === "/login") return null;
+  if (pathname.startsWith("/login") || pathname.startsWith("/auth")) return null;
 
   return (
     <>

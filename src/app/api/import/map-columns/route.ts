@@ -5,6 +5,28 @@ import { getActiveSoftwareProductFields } from '@/utils/licensing/queries';
 
 export async function POST(req: Request) {
   try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json({ error: 'Não autenticado' }, { status: 401 });
+    }
+
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('is_active')
+      .eq('id', user.id)
+      .single();
+
+    if (!profile || profile.is_active === false) {
+      return NextResponse.json(
+        { error: 'Acesso negado: Perfil de usuário inativo ou inexistente.' },
+        { status: 403 }
+      );
+    }
+
     const groq = new Groq({ apiKey: process.env.GROQ_API_KEY || 'dummy_key_for_build' });
     const body = await req.json();
     const { headers, softwareProductId, softwareName, softwareSlug, assignmentModel, durationType } = body;
@@ -12,8 +34,6 @@ export async function POST(req: Request) {
     if (!headers || !Array.isArray(headers)) {
       return NextResponse.json({ error: 'Headers inválidos' }, { status: 400 });
     }
-
-    const supabase = await createClient();
     let customFieldsList = '';
     if (softwareProductId) {
       const customFields = await getActiveSoftwareProductFields(supabase, softwareProductId);

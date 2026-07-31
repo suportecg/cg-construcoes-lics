@@ -146,7 +146,8 @@ export function normalizeCurrency(valStr?: string | number): number | null {
     return isNaN(valStr) ? null : valStr;
   }
   const cleaned = valStr.trim().replace(/R\$\s*/i, "").trim();
-  if (!cleaned) return null;
+  // Trata traço, asterisco e outros indicadores de ausência de valor como null
+  if (!cleaned || cleaned === "-" || cleaned === "--" || cleaned === "*" || cleaned === "N/A" || cleaned === "n/a") return null;
 
   // Formato BR: 1.855,00 -> remover ponto e trocar vírgula por ponto
   if (cleaned.includes(",") && cleaned.includes(".")) {
@@ -185,7 +186,15 @@ export function validatePreviewRows(
   const customFieldKeys = new Set(customFields.map((f) => f.field_key));
   const isM365 = software?.slug === "microsoft-365";
 
-  return rows.map((originalRow, index) => {
+  return rows
+    .map((originalRow, index) => {
+    // Verificar se a linha tem algum dado relevante (ignorar linhas completamente vazias/fantasma)
+    const hasAnyData = Object.values(originalRow).some(v => {
+      const s = String(v || "").trim();
+      return s && s !== "-" && s !== "--";
+    });
+    if (!hasAnyData) return null;
+
     const errors: string[] = [];
     const warnings: string[] = [];
     const subData: NormalizedImportRow["subscription"] = {};
@@ -196,7 +205,8 @@ export function validatePreviewRows(
     for (const [originalHeader, canonicalField] of Object.entries(mapping)) {
       if (!canonicalField || canonicalField === "ignorar") continue;
       const val = (originalRow[originalHeader] || "").trim();
-      if (!val) continue;
+      // Trata traço como valor ausente
+      if (!val || val === "-" || val === "--") continue;
 
       if (customFieldKeys.has(canonicalField)) {
         // Campo customizado
@@ -312,8 +322,15 @@ export function validatePreviewRows(
         errors.push("Nenhum identificador de licença ou colaborador encontrado nesta linha.");
       }
 
-      if (software?.assignment_model === "DEVICE_SERIAL" && !subData.serial_number && !subData.name) {
-        errors.push("Licença por Dispositivo/Serial requer 'Serial Number' ou 'Nome da Licença'.");
+      // DEVICE_SERIAL: aceita serial_number, name, account_email ou organization_unit como identificador
+      if (
+        software?.assignment_model === "DEVICE_SERIAL" &&
+        !subData.serial_number &&
+        !subData.name &&
+        !subData.account_email &&
+        !subData.organization_unit
+      ) {
+        errors.push("Licença por Dispositivo/Serial requer 'Serial Number', 'Nome da Licença' ou 'Login/Conta'.");
       }
 
       if (software?.default_duration_type === "SUBSCRIPTION" && !subData.expiration_date && !subData.renewal_type) {
@@ -356,5 +373,5 @@ export function validatePreviewRows(
         customFieldsCount: Object.keys(customData).length,
       },
     };
-  });
+  }).filter(Boolean) as NormalizedImportRow[];
 }

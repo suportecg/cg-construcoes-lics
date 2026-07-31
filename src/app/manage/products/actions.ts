@@ -33,12 +33,12 @@ async function checkAdminAuth() {
 
   const { data: profile, error: profileError } = await supabase
     .from("profiles")
-    .select("role, full_name")
+    .select("role, full_name, is_active")
     .eq("id", user.id)
     .single();
 
-  if (profileError || !profile) {
-    return { authorized: false, error: "Perfil de usuário não encontrado." };
+  if (profileError || !profile || profile.is_active === false) {
+    return { authorized: false, error: "Acesso negado: Perfil inativo ou inexistente." };
   }
 
   if (profile.role !== "ADMIN" && profile.role !== "SUPER_ADMIN") {

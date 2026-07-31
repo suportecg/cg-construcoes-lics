@@ -14,13 +14,15 @@ import {
   AlertCircle,
   CheckCircle2,
   AlertTriangle,
-  RefreshCcw
+  RefreshCcw,
+  GripHorizontal
 } from "lucide-react";
 import { UniversalLicenseModal } from "@/components/admin/licenses/UniversalLicenseModal";
 import { LicenseDetailModal, DetailSubscription, DetailAssignment } from "@/components/admin/licenses/LicenseDetailModal";
 import { SoftwareProduct, SoftwareProductField } from "@/types/licensing";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { LoadingSkeleton } from "@/components/ui/LoadingSkeleton";
+import { ConfirmationModal } from "@/components/ui/ConfirmationModal";
 
 export interface WorkspacePermissions {
   canCreate: boolean;
@@ -47,43 +49,68 @@ export function WorkspaceLicensesClient({
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
 
+  // Drag-and-drop state para ordenação de licenças
+  const [orderedIds, setOrderedIds] = useState<string[]>([]);
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      try {
+        const savedOrder = localStorage.getItem(`licencecontrol_licenses_order_${product.id}`);
+        if (savedOrder) {
+          const parsed = JSON.parse(savedOrder);
+          if (Array.isArray(parsed)) {
+            setOrderedIds(parsed);
+          }
+        }
+      } catch (e) {
+        console.error("Erro ao carregar ordem das licenças:", e);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [product.id]);
+
   // Estados de Modais
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [editingSub, setEditingSub] = useState<DetailSubscription | null>(null);
   const [selectedDetailSub, setSelectedDetailSub] = useState<DetailSubscription | null>(null);
   const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
+  const [revealedCosts, setRevealedCosts] = useState<Record<string, boolean>>({});
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteModal, setConfirmDeleteModal] = useState<{ isOpen: boolean; subId: string; name: string } | null>(null);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
-    const [subsRes, assignsRes, empsRes] = await Promise.all([
-      supabase
-        .from("subscriptions")
-        .select("*")
-        .eq("software_product_id", product.id)
-        .order("name", { ascending: true }),
-      supabase
-        .from("assignments")
-        .select("*, employees(name, email, department)")
-        .in(
-          "subscription_id",
-          (
-            await supabase
-              .from("subscriptions")
-              .select("id")
-              .eq("software_product_id", product.id)
-          ).data?.map(s => s.id) || []
-        ),
-      supabase
-        .from("employees")
-        .select("id, name, email, department")
-        .order("name", { ascending: true })
-    ]);
+    try {
+      const [subsRes, assignsRes, empsRes] = await Promise.all([
+        supabase
+          .from("subscriptions")
+          .select("*")
+          .eq("software_product_id", product.id)
+          .order("name", { ascending: true }),
+        supabase
+          .from("assignments")
+          .select("*, employees(name, email, department)"),
+        supabase
+          .from("employees")
+          .select("id, name, email, department")
+          .order("name", { ascending: true })
+      ]);
 
-    setSubscriptions((subsRes.data || []) as DetailSubscription[]);
-    setAssignments((assignsRes.data || []) as DetailAssignment[]);
-    setEmployees(empsRes.data || []);
-    setLoading(false);
+      const allSubs = (subsRes.data || []) as DetailSubscription[];
+      const subIds = new Set(allSubs.map(s => s.id));
+      const filteredAssigns = ((assignsRes.data || []) as DetailAssignment[]).filter(
+        a => !!a.subscription_id && subIds.has(a.subscription_id)
+      );
+
+      setSubscriptions(allSubs);
+      setAssignments(filteredAssigns);
+      setEmployees(empsRes.data || []);
+    } catch (error) {
+      console.error("Erro ao carregar dados de licenças:", error);
+    } finally {
+      setLoading(false);
+    }
   }, [supabase, product.id]);
 
   useEffect(() => {
@@ -93,14 +120,18 @@ export function WorkspaceLicensesClient({
     return () => clearTimeout(timer);
   }, [fetchData]);
 
-  const handleDeleteSub = async (subId: string, name: string) => {
+  const handleDeleteSub = (subId: string, name: string) => {
     if (!permissions.canDelete) return;
-    if (!confirm(`Deseja realmente excluir a licença "${name}" em definitivo?`)) return;
+    setConfirmDeleteModal({ isOpen: true, subId, name });
+  };
 
-    setDeletingId(subId);
+  const executeDeleteSub = async () => {
+    if (!confirmDeleteModal) return;
+    setDeletingId(confirmDeleteModal.subId);
     try {
-      const { error } = await supabase.from("subscriptions").delete().eq("id", subId);
+      const { error } = await supabase.from("subscriptions").delete().eq("id", confirmDeleteModal.subId);
       if (error) throw error;
+      setConfirmDeleteModal(null);
       await fetchData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Erro ao excluir licença.";
@@ -119,6 +150,23 @@ export function WorkspaceLicensesClient({
       ...prev,
       [subId]: !prev[subId]
     }));
+  };
+
+  const toggleCostReveal = (subId: string) => {
+    setRevealedCosts(prev => ({
+      ...prev,
+      [subId]: !prev[subId]
+    }));
+  };
+
+  const formatPtBrDate = (dateStr?: string | null) => {
+    if (!dateStr) return "Indefinida";
+    if (dateStr.startsWith("2099")) return "Automática / Vitalícia";
+    if (/^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
+      const [year, month, day] = dateStr.split("T")[0].split("-");
+      return `${day}/${month}/${year}`;
+    }
+    return dateStr;
   };
 
   const now = new Date().getTime();
@@ -148,6 +196,43 @@ export function WorkspaceLicensesClient({
     }
     return true;
   });
+
+  const sortedFilteredSubscriptions = [...filteredSubscriptions].sort((a, b) => {
+    const indexA = orderedIds.indexOf(a.id);
+    const indexB = orderedIds.indexOf(b.id);
+    if (indexA !== -1 && indexB !== -1) return indexA - indexB;
+    if (indexA !== -1) return -1;
+    if (indexB !== -1) return 1;
+    return 0;
+  });
+
+  const handleDragStart = (index: number) => {
+    setDraggedIndex(index);
+  };
+
+  const handleDragOver = (e: React.DragEvent, targetIndex: number) => {
+    e.preventDefault();
+    if (draggedIndex === null || draggedIndex === targetIndex) return;
+
+    const newOrder = [...sortedFilteredSubscriptions];
+    const [moved] = newOrder.splice(draggedIndex, 1);
+    newOrder.splice(targetIndex, 0, moved);
+
+    const newIds = newOrder.map(s => s.id);
+    setOrderedIds(newIds);
+    setDraggedIndex(targetIndex);
+  };
+
+  const handleDragEnd = () => {
+    if (draggedIndex !== null && orderedIds.length > 0) {
+      try {
+        localStorage.setItem(`licencecontrol_licenses_order_${product.id}`, JSON.stringify(orderedIds));
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    setDraggedIndex(null);
+  };
 
   return (
     <div className="space-y-6">
@@ -213,7 +298,7 @@ export function WorkspaceLicensesClient({
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredSubscriptions.map(s => {
+          {sortedFilteredSubscriptions.map((s, index) => {
             const subAssigns = assignments.filter(a => a.subscription_id === s.id);
             const inUseCount = subAssigns.filter(a => a.employees?.name !== "Sem usuário").length;
             const isMulti = product.assignment_model === "MULTI_SLOT";
@@ -224,21 +309,41 @@ export function WorkspaceLicensesClient({
               new Date(s.expiration_date).getTime() < now;
 
             const isRevealed = !!revealedPasswords[s.id];
+            const costValue = s.billing_amount ?? s.cost;
+            const hasCost = typeof costValue === "number" && costValue > 0;
+            const isCostRevealed = !revealedCosts[s.id];
+            const formattedCost = hasCost
+              ? new Intl.NumberFormat("pt-BR", {
+                  style: "currency",
+                  currency: s.billing_currency || "BRL",
+                }).format(costValue)
+              : null;
 
             return (
               <div
                 key={s.id}
-                className="glass-card rounded-2xl p-5 border border-card-border flex flex-col justify-between hover:border-brand-primary/40 transition-all"
+                draggable={true}
+                onDragStart={() => handleDragStart(index)}
+                onDragOver={(e) => handleDragOver(e, index)}
+                onDragEnd={handleDragEnd}
+                className={`glass-card rounded-2xl p-5 border border-card-border flex flex-col justify-between hover:border-brand-primary/40 transition-all cursor-grab active:cursor-grabbing ${
+                  draggedIndex === index ? "opacity-60 scale-95" : ""
+                }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-3 mb-3">
-                    <div>
-                      <h3 className="text-base font-bold text-white leading-tight">
-                        {s.name}
-                      </h3>
-                      <p className="text-xs text-gray-400 mt-0.5">
-                        {s.account_email || "E-mail não definido"}
-                      </p>
+                    <div className="flex items-start gap-2.5">
+                      <span title="Arrastar para reordenar esta licença" className="cursor-grab active:cursor-grabbing">
+                        <GripHorizontal className="h-4 w-4 text-gray-500 hover:text-white transition-colors mt-0.5" />
+                      </span>
+                      <div>
+                        <h3 className="text-base font-bold text-white leading-tight">
+                          {s.name}
+                        </h3>
+                        <p className="text-xs text-gray-400 mt-0.5">
+                          {s.account_email || "E-mail não definido"}
+                        </p>
+                      </div>
                     </div>
                     <span
                       className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
@@ -292,14 +397,37 @@ export function WorkspaceLicensesClient({
                       </div>
                     </div>
 
+                    {hasCost && (
+                      <div className="flex justify-between items-center py-1 border-b border-white/5">
+                        <span className="text-gray-400">
+                          Valor {s.billing_cycle === "MONTHLY" ? "(Mensal)" : s.billing_cycle === "ANNUAL" || s.billing_cycle === "YEARLY" ? "(Anual)" : ""}
+                        </span>
+                        <div className="flex items-center gap-1.5 font-mono">
+                          <span className="font-semibold text-emerald-400">
+                            {isCostRevealed ? formattedCost : "R$ ••••••"}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => toggleCostReveal(s.id)}
+                            className="p-1 rounded hover:bg-white/10 text-gray-400 hover:text-white transition-colors"
+                            title={isCostRevealed ? "Ocultar valor" : "Exibir valor"}
+                          >
+                            {isCostRevealed ? (
+                              <EyeOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Eye className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex justify-between py-1">
                       <span className="text-gray-400">Vencimento</span>
                       <span className="font-semibold text-white">
                         {isAuto
                           ? "Automática / Vitalícia"
-                          : s.expiration_date
-                          ? new Date(s.expiration_date).toLocaleDateString("pt-BR")
-                          : "Indefinida"}
+                          : formatPtBrDate(s.expiration_date)}
                       </span>
                     </div>
                   </div>
@@ -367,6 +495,25 @@ export function WorkspaceLicensesClient({
           onUpdate={fetchData}
         />
       )}
+
+      {/* Modal Customizado de Confirmação de Exclusão */}
+      <ConfirmationModal
+        isOpen={!!confirmDeleteModal?.isOpen}
+        onClose={() => setConfirmDeleteModal(null)}
+        onConfirm={executeDeleteSub}
+        title="Excluir licença em definitivo"
+        description={
+          <>
+            Tem certeza que deseja excluir a licença <strong className="text-white">&quot;{confirmDeleteModal?.name}&quot;</strong> permanentemente?
+            <br />
+            Essa ação removerá todas as atribuições, histórico e vínculos dessa licença.
+          </>
+        }
+        confirmText="Excluir Licença"
+        cancelText="Cancelar"
+        variant="danger"
+        isLoading={!!deletingId}
+      />
     </div>
   );
 }
