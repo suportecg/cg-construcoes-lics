@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   X,
   Shield,
@@ -61,7 +61,10 @@ export function UniversalLicenseModal({
   defaultProductId,
   availableEmployees = [],
 }: UniversalLicenseModalProps) {
-  const activeProducts = softwareProducts || products || [];
+  const activeProducts = useMemo(
+    () => softwareProducts || products || [],
+    [softwareProducts, products]
+  );
   const activeFieldsMap = customFieldsMap || fieldsMap || {};
   const activePreselectedId = preselectedProductId || defaultProductId;
   const isEditing = Boolean(initialData?.id);

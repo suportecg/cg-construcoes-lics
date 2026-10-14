@@ -1,24 +1,12 @@
 import React from "react";
 import { notFound } from "next/navigation";
 import { createClient } from "@/utils/supabase/server";
-import {
-  KeyRound,
-  Users,
-  CheckCircle2,
-  Clock,
-  ShieldCheck,
-  DollarSign,
-  AlertTriangle,
-  Cpu,
-  Building2,
-  TrendingUp,
-  Calendar,
-  Plus
-} from "lucide-react";
+import { Plus } from "lucide-react";
 import Link from "next/link";
 import { FilteredSubscriptionList } from "@/components/dashboard/FilteredSubscriptionList";
 import { DashboardAlerts } from "@/components/dashboard/DashboardAlerts";
 import { WorkspaceSummaryCards } from "@/components/workspace/WorkspaceSummaryCards";
+import { ExportReportMenu } from "@/components/export/ExportReportMenu";
 
 export default async function WorkspaceDashboardPage({
   params,
@@ -76,8 +64,6 @@ export default async function WorkspaceDashboardPage({
 
   // Cálculos dinâmicos baseados no assignment_model
   const isMultiSlot = product.assignment_model === "MULTI_SLOT";
-  const isDevice = product.assignment_model === "DEVICE_SERIAL";
-  const isCorporate = product.assignment_model === "CORPORATE";
 
   // Total de contas / licenças cadastradas
   const totalSubsCount = subscriptions.length;
@@ -101,21 +87,17 @@ export default async function WorkspaceDashboardPage({
   const ninetyDaysMs = 90 * 24 * 60 * 60 * 1000;
 
   const expiredCount = subscriptions.filter(s => {
-    if (!s.expiration_date || s.expiration_date.startsWith("2099")) return false;
+    if (s.duration_type === "PERPETUAL" || s.duration_type === "NO_EXPIRATION") return false;
+    if (!s.expiration_date || s.expiration_date.startsWith("2099") || s.renewal_type === "AUTOMATIC_CARD") return false;
     return new Date(s.expiration_date).getTime() < now;
   }).length;
 
   const expiringSoonCount = subscriptions.filter(s => {
-    if (!s.expiration_date || s.expiration_date.startsWith("2099")) return false;
+    if (s.duration_type === "PERPETUAL" || s.duration_type === "NO_EXPIRATION") return false;
+    if (!s.expiration_date || s.expiration_date.startsWith("2099") || s.renewal_type === "AUTOMATIC_CARD") return false;
     const diff = new Date(s.expiration_date).getTime() - now;
     return diff >= 0 && diff <= ninetyDaysMs;
   }).length;
-
-  const autoRenewCount = subscriptions.filter(s =>
-    s.expiration_date?.startsWith("2099")
-  ).length;
-
-  const totalCost = subscriptions.reduce((acc, s) => acc + (Number(s.cost) || 0), 0);
 
   return (
     <div className="space-y-8">
@@ -142,10 +124,18 @@ export default async function WorkspaceDashboardPage({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <ExportReportMenu
+            subs={subscriptions}
+            assigns={assignments}
+            unassignedEmployees={unassignedEmployees}
+            defaultSoftwareName={product.name}
+            reportTitle={`Relatório de Licenças e Ocupação — ${product.name}`}
+            reportSubtitle={`Controle detalhado de contas, vagas livres e vencimentos de ${product.name}`}
+          />
           <Link
             href={`/software/${product.slug}/licenses`}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-brand-primary to-brand-secondary hover:opacity-95 text-white font-semibold text-sm transition-all shadow-lg shadow-brand-primary/20"
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-brand-primary hover:bg-brand-primary-hover text-white font-semibold text-sm transition-all shadow-md"
           >
             <Plus className="h-4 w-4" />
             <span>Nova Licença</span>

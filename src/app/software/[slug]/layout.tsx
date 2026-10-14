@@ -61,7 +61,7 @@ export default async function WorkspaceLayout({
   }
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-[#090d16] p-4 sm:p-6 lg:p-8">
+    <div className="min-h-[calc(100vh-4rem)] bg-[var(--background)] p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full">
       {children}
     </div>
   );

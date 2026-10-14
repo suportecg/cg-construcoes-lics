@@ -25,7 +25,7 @@ export function DashboardAlerts({
       {/* 1. Alerta de Colaboradores sem Licença */}
       {unassignedCount > 0 && (
         <Link
-          href="?filter=unassigned#subscriptions-list"
+          href="?filter=sem_licenca#lista-assinaturas"
           scroll={true}
           className="flex items-center justify-between p-4 rounded-xl border border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20 hover:border-red-500/50 hover:scale-[1.01] transition-all cursor-pointer group shadow-lg shadow-red-500/5"
         >

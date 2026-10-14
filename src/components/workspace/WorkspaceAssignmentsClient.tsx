@@ -4,15 +4,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { createClient } from "@/utils/supabase/client";
 import {
   UserCheck,
-  UserPlus,
-  Search,
-  CheckCircle2,
-  Cpu,
-  Building2,
-  KeyRound,
-  User,
-  X,
-  UserX
+  Search
 } from "lucide-react";
 import { LicenseDetailModal, DetailSubscription, DetailAssignment } from "@/components/admin/licenses/LicenseDetailModal";
 import { SoftwareProduct, SoftwareProductField } from "@/types/licensing";
@@ -179,7 +171,9 @@ export function WorkspaceAssignmentsClient({
                         {sub.name}
                       </h3>
                       <p className="text-xs text-gray-400">
-                        {sub.account_email || "E-mail não informado"}
+                        {sub.account_email && !sub.account_email.endsWith("@licencecontrol.local")
+                          ? sub.account_email
+                          : "Sem e-mail vinculado"}
                       </p>
                     </div>
 
@@ -203,23 +197,24 @@ export function WorkspaceAssignmentsClient({
                         return (
                           <div
                             key={assign.id || idx}
-                            className={`flex items-center justify-between p-2.5 rounded-xl border text-xs ${
+                            onClick={() => setSelectedDetailSub(sub)}
+                            className={`flex items-center justify-between p-2.5 rounded-xl border text-xs cursor-pointer transition-all ${
                               isSemUsuario
-                                ? "bg-white/5 border-card-border text-gray-400"
-                                : "bg-emerald-500/10 border-emerald-500/20 text-white"
+                                ? "bg-amber-500/5 border-amber-500/30 text-amber-300 hover:border-amber-500/50"
+                                : "bg-emerald-500/10 border-emerald-500/20 text-white hover:border-emerald-500/40"
                             }`}
                           >
                             <div className="flex items-center gap-2 overflow-hidden">
                               <div className={`h-6 w-6 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
                                 isSemUsuario
-                                  ? "bg-gray-700 text-gray-300"
+                                  ? "bg-amber-500/20 text-amber-400"
                                   : "bg-emerald-500/20 text-emerald-400"
                               }`}>
-                                {isSemUsuario ? "?" : ((assign.employees?.name && assign.employees.name.charAt(0).toUpperCase()) || "U")}
+                                {isSemUsuario ? "+" : ((assign.employees?.name && assign.employees.name.charAt(0).toUpperCase()) || "U")}
                               </div>
                               <div className="truncate">
                                 <p className="font-bold truncate">
-                                  {assign.employees?.name || "Colaborador"}
+                                  {isSemUsuario ? "Disponível (Conta Pronta)" : (assign.employees?.name || "Colaborador")}
                                 </p>
                                 <p className="text-[10px] opacity-70 truncate">
                                   {assign.employees?.email || ""}
@@ -228,7 +223,7 @@ export function WorkspaceAssignmentsClient({
                             </div>
 
                             <span className="text-[10px] font-semibold opacity-80 shrink-0">
-                              {isSemUsuario ? "Reservado / Vago" : (assign.employees?.department || "Ativo")}
+                              {isSemUsuario ? "Clique p/ Alocar" : (assign.employees?.department || "Ativo")}
                             </span>
                           </div>
                         );

@@ -52,7 +52,8 @@ export default async function WorkspaceLicensesPage({
     .select("*")
     .eq("software_product_id", product.id)
     .eq("is_active", true)
-    .order("field_order", { ascending: true });
+    .order("sort_order", { ascending: true })
+    .order("label", { ascending: true });
 
   const fields = fieldsData || [];
 

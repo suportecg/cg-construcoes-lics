@@ -11,6 +11,7 @@ import { SoftwareMetrics } from "@/components/dashboard/SoftwareOverviewCard";
 import { UpcomingExpirations, UpcomingExpirationItem } from "@/components/dashboard/UpcomingExpirations";
 import { SoftwareDistributionCard } from "@/components/dashboard/SoftwareDistributionCard";
 import { FilteredSubscriptionList } from "@/components/dashboard/FilteredSubscriptionList";
+import { ExportReportMenu } from "@/components/export/ExportReportMenu";
 
 type Props = {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }> | { [key: string]: string | string[] | undefined };
@@ -181,20 +182,29 @@ export default async function Dashboard(props: Props) {
       {/* 1. TÍTULO E CABEÇALHO DA DASHBOARD */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-black tracking-tight text-white sm:text-4xl">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
             Dashboard
           </h1>
           <p className="mt-1 text-sm text-gray-400">
-            Visão geral de todas as licenças da empresa
+            Visão geral de licenças, ocupação de vagas e conformidade da empresa
           </p>
         </div>
-        <Link
-          href="/manage"
-          className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-brand-primary to-brand-secondary px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-brand-primary/20 hover:scale-[1.02] transition-all self-start sm:self-auto group"
-        >
-          <Plus className="h-4 w-4 transition-transform group-hover:rotate-90" />
-          <span>Nova Licença</span>
-        </Link>
+        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+          <ExportReportMenu
+            subs={subs}
+            assigns={assigns}
+            unassignedEmployees={unassignedEmployees}
+            reportTitle="Relatório Executivo Geral de Licenças & Vagas"
+            reportSubtitle="Panorama consolidado de contas Family, ocupação de slots, vencimentos importantes e disponibilidade"
+          />
+          <Link
+            href="/manage"
+            className="flex items-center gap-2 rounded-xl bg-brand-primary hover:bg-brand-primary-hover px-5 py-2.5 text-sm font-semibold text-white shadow-md transition-all group"
+          >
+            <Plus className="h-4 w-4 transition-transform group-hover:rotate-90" />
+            <span>Central de Gestão / Nova Licença</span>
+          </Link>
+        </div>
       </div>
 
       {/* 2. CARDS DE KPIS GERAIS SUPERIORES (6 INDICADORES) */}

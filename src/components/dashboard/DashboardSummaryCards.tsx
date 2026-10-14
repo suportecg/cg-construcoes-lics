@@ -10,6 +10,16 @@ import {
   AlertTriangle, 
   AlertCircle 
 } from "lucide-react";
+import { useTheme } from "@/components/ThemeProvider";
+import {
+  TriforceIcon,
+  OcarinaIcon,
+  RupeeIcon,
+  NaviFairyIcon,
+  VicePalmIcon,
+  ViceStarIcon,
+  GtaViRomanIcon,
+} from "@/components/ui/ThemeIcons";
 
 export interface DashboardSummaryCardsProps {
   totalSoftwares: number;
@@ -28,6 +38,7 @@ export function DashboardSummaryCards({
   expiring30Days,
   expiredLicenses,
 }: DashboardSummaryCardsProps) {
+  const { colorScheme } = useTheme();
   const usagePercentage =
     totalLicenses > 0 ? Math.round((inUseLicenses / totalLicenses) * 100) : 0;
 
@@ -43,7 +54,13 @@ export function DashboardSummaryCards({
             Softwares Cadastrados
           </p>
           <div className="p-2.5 bg-blue-500/10 rounded-xl border border-blue-500/20 text-blue-400">
-            <Boxes className="h-4 w-4" />
+            {colorScheme === "zelda" ? (
+              <TriforceIcon className="h-4 w-4 text-amber-400" />
+            ) : colorScheme === "gta6" ? (
+              <GtaViRomanIcon className="h-4 w-4 text-pink-400" />
+            ) : (
+              <Boxes className="h-4 w-4" />
+            )}
           </div>
         </div>
         <div className="mt-3">
@@ -65,7 +82,13 @@ export function DashboardSummaryCards({
             Licenças Totais
           </p>
           <div className="p-2.5 bg-emerald-500/10 rounded-xl border border-emerald-500/20 text-emerald-400">
-            <CreditCard className="h-4 w-4" />
+            {colorScheme === "zelda" ? (
+              <RupeeIcon className="h-4 w-4 text-emerald-400" />
+            ) : colorScheme === "gta6" ? (
+              <VicePalmIcon className="h-4 w-4 text-cyan-400" />
+            ) : (
+              <CreditCard className="h-4 w-4" />
+            )}
           </div>
         </div>
         <div className="mt-3">
@@ -87,7 +110,13 @@ export function DashboardSummaryCards({
             Licenças em Uso
           </p>
           <div className="p-2.5 bg-cyan-500/10 rounded-xl border border-cyan-500/20 text-cyan-400">
-            <Users className="h-4 w-4" />
+            {colorScheme === "zelda" ? (
+              <OcarinaIcon className="h-4 w-4 text-blue-400" />
+            ) : colorScheme === "gta6" ? (
+              <ViceStarIcon className="h-4 w-4 text-amber-400" />
+            ) : (
+              <Users className="h-4 w-4" />
+            )}
           </div>
         </div>
         <div className="mt-3">
@@ -109,7 +138,11 @@ export function DashboardSummaryCards({
             Licenças Livres
           </p>
           <div className="p-2.5 bg-amber-500/10 rounded-xl border border-amber-500/20 text-amber-400">
-            <UserCheck className="h-4 w-4" />
+            {colorScheme === "zelda" ? (
+              <NaviFairyIcon className="h-4 w-4 text-cyan-300" />
+            ) : (
+              <UserCheck className="h-4 w-4" />
+            )}
           </div>
         </div>
         <div className="mt-3">

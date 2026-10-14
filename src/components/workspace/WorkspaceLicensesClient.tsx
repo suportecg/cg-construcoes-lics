@@ -10,11 +10,6 @@ import {
   EyeOff,
   Edit2,
   Trash2,
-  UserPlus,
-  AlertCircle,
-  CheckCircle2,
-  AlertTriangle,
-  RefreshCcw,
   GripHorizontal
 } from "lucide-react";
 import { UniversalLicenseModal } from "@/components/admin/licenses/UniversalLicenseModal";
@@ -180,18 +175,21 @@ export function WorkspaceLicensesClient({
 
     if (!matchSearch) return false;
 
+    const isPerp = s.duration_type === "PERPETUAL" || s.duration_type === "NO_EXPIRATION";
+    const isAuto = s.expiration_date?.startsWith("2099") || s.renewal_type === "AUTOMATIC_CARD";
+
     if (statusFilter === "vencidas") {
-      if (!s.expiration_date || s.expiration_date.startsWith("2099")) return false;
+      if (isPerp || isAuto || !s.expiration_date) return false;
       return new Date(s.expiration_date).getTime() < now;
     }
     if (statusFilter === "vencendo") {
-      if (!s.expiration_date || s.expiration_date.startsWith("2099")) return false;
+      if (isPerp || isAuto || !s.expiration_date) return false;
       const diff = new Date(s.expiration_date).getTime() - now;
       return diff >= 0 && diff <= ninetyDaysMs;
     }
     if (statusFilter === "em_dia") {
+      if (isPerp || isAuto) return true;
       if (!s.expiration_date) return false;
-      if (s.expiration_date.startsWith("2099")) return true;
       return new Date(s.expiration_date).getTime() - now > ninetyDaysMs;
     }
     return true;
@@ -302,11 +300,18 @@ export function WorkspaceLicensesClient({
             const subAssigns = assignments.filter(a => a.subscription_id === s.id);
             const inUseCount = subAssigns.filter(a => a.employees?.name !== "Sem usuário").length;
             const isMulti = product.assignment_model === "MULTI_SLOT";
-            const isAuto = s.expiration_date?.startsWith("2099");
+            const isPerp = s.duration_type === "PERPETUAL" || s.duration_type === "NO_EXPIRATION";
+            const isAuto = s.expiration_date?.startsWith("2099") || s.renewal_type === "AUTOMATIC_CARD";
             const isExp =
               s.expiration_date &&
               !isAuto &&
+              !isPerp &&
               new Date(s.expiration_date).getTime() < now;
+
+            const displayEmail =
+              s.account_email && !s.account_email.endsWith("@licencecontrol.local")
+                ? s.account_email
+                : "Sem e-mail vinculado";
 
             const isRevealed = !!revealedPasswords[s.id];
             const costValue = s.billing_amount ?? s.cost;
@@ -341,7 +346,7 @@ export function WorkspaceLicensesClient({
                           {s.name}
                         </h3>
                         <p className="text-xs text-gray-400 mt-0.5">
-                          {s.account_email || "E-mail não definido"}
+                          {displayEmail}
                         </p>
                       </div>
                     </div>
@@ -349,6 +354,8 @@ export function WorkspaceLicensesClient({
                       className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
                         isExp
                           ? "bg-red-500/10 border-red-500/30 text-red-400"
+                          : isPerp
+                          ? "bg-indigo-500/10 border-indigo-500/30 text-indigo-400"
                           : isAuto
                           ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
                           : "bg-blue-500/10 border-blue-500/30 text-blue-400"
@@ -356,6 +363,8 @@ export function WorkspaceLicensesClient({
                     >
                       {isExp
                         ? "Vencida"
+                        : isPerp
+                        ? "Vitalícia"
                         : isAuto
                         ? "Automática"
                         : "Regular"}

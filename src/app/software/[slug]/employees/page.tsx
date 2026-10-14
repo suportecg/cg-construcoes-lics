@@ -75,7 +75,9 @@ export default async function WorkspaceEmployeesPage({
     .order("name", { ascending: true });
 
   const allEmployees = empsData || [];
-  const activeEmployeesInSoftware = allEmployees.filter(e => assignedEmployeeIds.has(e.id));
+  const activeEmployeesInSoftware = allEmployees.filter(
+    e => assignedEmployeeIds.has(e.id) && e.name !== "Sem usuário"
+  );
 
   return (
     <div className="space-y-6">

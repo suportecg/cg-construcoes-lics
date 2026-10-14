@@ -4,6 +4,16 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { KeyRound, Users, CheckCircle2, Edit2, Check } from "lucide-react";
 import { SoftwareProduct } from "@/types/licensing";
+import { useTheme } from "@/components/ThemeProvider";
+import {
+  TriforceIcon,
+  OcarinaIcon,
+  RupeeIcon,
+  NaviFairyIcon,
+  VicePalmIcon,
+  ViceStarIcon,
+  GtaViRomanIcon,
+} from "@/components/ui/ThemeIcons";
 
 interface WorkspaceSummaryCardsProps {
   product: SoftwareProduct;
@@ -40,6 +50,7 @@ export function WorkspaceSummaryCards({
   isMultiSlot,
   filter,
 }: WorkspaceSummaryCardsProps) {
+  const { colorScheme } = useTheme();
   const titlesStorageKey = `licencecontrol_card_titles_${product.slug}`;
 
   const [titles, setTitles] = useState<Record<CardKey, string>>({
@@ -149,7 +160,13 @@ export function WorkspaceSummaryCards({
         <div className="flex items-center justify-between mb-3">
           {renderTitleHeader("packages")}
           <div className="h-9 w-9 rounded-xl bg-brand-primary/10 border border-brand-primary/20 text-brand-primary flex items-center justify-center">
-            <KeyRound className="h-4 w-4" />
+            {colorScheme === "zelda" ? (
+              <TriforceIcon className="h-4 w-4" />
+            ) : colorScheme === "gta6" ? (
+              <GtaViRomanIcon className="h-4 w-4" />
+            ) : (
+              <KeyRound className="h-4 w-4" />
+            )}
           </div>
         </div>
         <div className="text-2xl font-extrabold text-white">
@@ -167,7 +184,13 @@ export function WorkspaceSummaryCards({
         <div className="flex items-center justify-between mb-3">
           {renderTitleHeader("total_capacity")}
           <div className="h-9 w-9 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center">
-            <Users className="h-4 w-4" />
+            {colorScheme === "zelda" ? (
+              <RupeeIcon className="h-4 w-4 text-emerald-400" />
+            ) : colorScheme === "gta6" ? (
+              <VicePalmIcon className="h-4 w-4 text-cyan-400" />
+            ) : (
+              <Users className="h-4 w-4" />
+            )}
           </div>
         </div>
         <div className="text-2xl font-extrabold text-white">
@@ -183,7 +206,13 @@ export function WorkspaceSummaryCards({
         <div className="flex items-center justify-between mb-3">
           {renderTitleHeader("assigned")}
           <div className="h-9 w-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center">
-            <CheckCircle2 className="h-4 w-4" />
+            {colorScheme === "zelda" ? (
+              <OcarinaIcon className="h-4 w-4 text-blue-400" />
+            ) : colorScheme === "gta6" ? (
+              <ViceStarIcon className="h-4 w-4 text-amber-400" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4" />
+            )}
           </div>
         </div>
         <div className="text-2xl font-extrabold text-white">
@@ -216,7 +245,11 @@ export function WorkspaceSummaryCards({
             )}
           </div>
           <div className="h-9 w-9 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 flex items-center justify-center">
-            <Users className="h-4 w-4" />
+            {colorScheme === "zelda" ? (
+              <NaviFairyIcon className="h-4 w-4 text-cyan-300" />
+            ) : (
+              <Users className="h-4 w-4" />
+            )}
           </div>
         </div>
         <div className="text-2xl font-extrabold text-white">

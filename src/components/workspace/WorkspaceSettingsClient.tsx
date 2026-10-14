@@ -6,8 +6,6 @@ import {
   Settings,
   Tag,
   Edit,
-  ShieldCheck,
-  CheckCircle2,
   Sliders,
   Database
 } from "lucide-react";
@@ -41,7 +39,8 @@ export function WorkspaceSettingsClient({
         .from("software_product_fields")
         .select("*")
         .eq("software_product_id", product.id)
-        .order("field_order", { ascending: true })
+        .order("sort_order", { ascending: true })
+        .order("label", { ascending: true })
     ]);
 
     if (prod) setProduct(prod);

@@ -140,24 +140,44 @@ export async function POST(req: Request) {
     let skipped = 0;
     const errors: { line: number; reason: string }[] = [];
 
-    // Cache de empregados e assinaturas para otimização
-    const { data: existingEmployees } = await supabase.from('employees').select('id, email, name');
+    // Cache de empregados, assinaturas e atribuições para otimização (evita N+1 queries no loop)
+    const [
+      { data: existingEmployees },
+      { data: existingSubs },
+      { data: existingAssigns }
+    ] = await Promise.all([
+      supabase.from('employees').select('id, email, name'),
+      supabase.from('subscriptions').select('id, account_email, name').eq('software_product_id', software.id),
+      supabase.from('assignments').select('id, subscription_id, employee_id')
+    ]);
+
     const empByEmail = new Map(
       (existingEmployees || [])
         .filter(e => Boolean(e.email))
         .map(e => [normalizeEmail(e.email!), e])
     );
 
-    const { data: existingSubs } = await supabase
-      .from('subscriptions')
-      .select('id, account_email, name')
-      .eq('software_product_id', software.id);
+    const empByName = new Map(
+      (existingEmployees || [])
+        .filter(e => Boolean(e.name) && e.name !== 'Sem usuário')
+        .map(e => [e.name.trim().toLowerCase(), e])
+    );
 
     const subsByEmail = new Map(
       (existingSubs || [])
         .filter(s => Boolean(s.account_email))
         .map(s => [normalizeEmail(s.account_email!), s.id])
     );
+
+    const assignPairsSet = new Set(
+      (existingAssigns || []).map(a => `${a.subscription_id}:${a.employee_id}`)
+    );
+    const assignCountBySub = new Map<string, number>();
+    for (const a of existingAssigns || []) {
+      if (a.subscription_id) {
+        assignCountBySub.set(a.subscription_id, (assignCountBySub.get(a.subscription_id) || 0) + 1);
+      }
+    }
 
     const defaultExpiration = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
 
@@ -467,28 +487,16 @@ export async function POST(req: Request) {
 
       if (empName || empEmail) {
         let empId: string | null = null;
-        let effectiveEmpEmail = empEmail;
+        const effectiveEmpEmail = empEmail || cleanEmail || null;
 
         if (effectiveEmpEmail && empByEmail.has(effectiveEmpEmail)) {
           empId = empByEmail.get(effectiveEmpEmail)?.id || null;
-        } else if (cleanEmail && empByEmail.has(cleanEmail)) {
-          const existing = empByEmail.get(cleanEmail);
-          if (existing && (!empName || existing.name.toLowerCase() === empName.toLowerCase())) {
-            empId = existing.id;
-          }
+        } else if (empName && empByName.has(empName.toLowerCase())) {
+          empId = empByName.get(empName.toLowerCase())?.id || null;
         }
 
         if (!empId) {
-          if (!effectiveEmpEmail) {
-            if (cleanEmail && !empByEmail.has(cleanEmail)) {
-              effectiveEmpEmail = cleanEmail;
-            } else {
-              const slugName = empName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'colaborador';
-              effectiveEmpEmail = `${slugName}.${Date.now()}.${i}@licencecontrol.local`;
-            }
-          }
-
-          const finalEmpName = empName || effectiveEmpEmail.split('@')[0] || 'Colaborador';
+          const finalEmpName = empName || (effectiveEmpEmail ? effectiveEmpEmail.split('@')[0] : 'Colaborador');
           const { data: newEmp, error: empError } = await supabase.from('employees').insert([{
             name: finalEmpName,
             email: effectiveEmpEmail,
@@ -497,43 +505,34 @@ export async function POST(req: Request) {
           }]).select().single();
 
           if (empError) {
-            errors.push({ line: i + 1, reason: `Erro ao criar colaborador '${empName || effectiveEmpEmail}': ${empError.message}` });
+            errors.push({ line: i + 1, reason: `Erro ao criar colaborador '${finalEmpName}': ${empError.message}` });
             continue;
           }
           empId = newEmp.id;
-          empByEmail.set(effectiveEmpEmail, { id: empId, email: effectiveEmpEmail, name: finalEmpName });
+          if (effectiveEmpEmail) {
+            empByEmail.set(effectiveEmpEmail, { id: empId!, email: effectiveEmpEmail, name: finalEmpName });
+          }
+          if (finalEmpName && finalEmpName !== 'Sem usuário') {
+            empByName.set(finalEmpName.toLowerCase(), { id: empId!, email: effectiveEmpEmail || '', name: finalEmpName });
+          }
         }
 
-        // 3. Atribuição de Licença (Assignment) respeitando o Modelo de Atribuição
+        // 3. Atribuição de Licença (Assignment) usando cache em memória (sem queries repetitivas no loop)
         if (targetSubId && empId) {
-          // Verificar limites e duplicação antes de criar
-          const { data: existingAssign } = await supabase
-            .from('assignments')
-            .select('id')
-            .eq('subscription_id', targetSubId)
-            .eq('employee_id', empId)
-            .maybeSingle();
+          const pairKey = `${targetSubId}:${empId}`;
+          if (!assignPairsSet.has(pairKey)) {
+            const currentCount = assignCountBySub.get(targetSubId) || 0;
+            const canInsert = software.assignment_model === 'INDIVIDUAL' ? currentCount < 1 : true;
 
-          if (!existingAssign) {
-            // Em modelo INDIVIDUAL, garante que não há mais de 1 assignment ativo para esta assinatura
-            if (software.assignment_model === 'INDIVIDUAL') {
-              const { count } = await supabase
-                .from('assignments')
-                .select('*', { count: 'exact', head: true })
-                .eq('subscription_id', targetSubId);
-
-              if ((count || 0) < 1) {
-                await supabase.from('assignments').insert([{
-                  subscription_id: targetSubId,
-                  employee_id: empId
-                }]);
-              }
-            } else {
-              // MULTI_SLOT, DEVICE_SERIAL, CORPORATE - Atribuir se dentro do limite
-              await supabase.from('assignments').insert([{
+            if (canInsert) {
+              const { error: assignErr } = await supabase.from('assignments').insert([{
                 subscription_id: targetSubId,
                 employee_id: empId
               }]);
+              if (!assignErr) {
+                assignPairsSet.add(pairKey);
+                assignCountBySub.set(targetSubId, currentCount + 1);
+              }
             }
           }
         }
